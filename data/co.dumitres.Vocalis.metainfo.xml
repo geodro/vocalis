@@ -76,6 +76,15 @@
   <url type="bugtracker">https://github.com/geodro/vocalis/issues</url>
 
   <releases>
+    <release version="0.1.1" date="2026-09-01">
+      <description>
+        <p>
+          Under Flatpak, "Start with the system" now asks the desktop's background
+          portal instead of writing the autostart entry itself, so the desktop stays
+          in charge of the permission. Built against the GNOME 50 runtime.
+        </p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-09-01">
       <description>
         <p>First release.</p>

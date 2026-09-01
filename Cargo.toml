@@ -1,6 +1,6 @@
 [package]
 name = "vocalis"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Broadcast voice chain for your microphone, built on PipeWire"
 license = "GPL-3.0-or-later"
