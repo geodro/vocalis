@@ -11,7 +11,7 @@ on:
 env:
   APP_ID: co.dumitres.Vocalis
   BUNDLE: vocalis.flatpak
-  RUNTIME_VERSION: "49"
+  RUNTIME_VERSION: "50"
   SDK_EXT_VERSION: "25.08"
 
 jobs:
