@@ -1,0 +1,23 @@
+[package]
+name = "vocalis"
+version = "0.1.0"
+edition = "2024"
+description = "Broadcast voice chain for your microphone, built on PipeWire"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/geodro/vocalis"
+
+[dependencies]
+adw = { version = "0.9.2", package = "libadwaita", features = ["v1_5"] }
+anyhow = "1.0.104"
+gtk = { version = "0.11.4", package = "gtk4" }
+ksni = { version = "0.3.6", default-features = false, features = ["blocking", "async-io"] }
+libspa = "0.10.1"
+pipewire = { version = "0.10.1", features = ["v0_3_77"] }
+ringbuf = "0.5.1"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

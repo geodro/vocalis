@@ -1,0 +1,96 @@
+name: Flatpak
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  APP_ID: co.dumitres.Vocalis
+  BUNDLE: vocalis.flatpak
+  RUNTIME_VERSION: "49"
+  SDK_EXT_VERSION: "25.08"
+
+jobs:
+  build:
+    name: Build bundle
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install flatpak-builder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder
+
+      - name: Add Flathub
+        run: |
+          flatpak remote-add --if-not-exists --user \
+            flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+
+      # The runtime pull is the slow part of this job, not the compile.
+      - name: Cache flatpak runtimes
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/flatpak
+          key: flatpak-${{ env.RUNTIME_VERSION }}-${{ env.SDK_EXT_VERSION }}-${{ runner.os }}
+
+      - name: Install runtime and SDK
+        run: |
+          flatpak install --user -y --noninteractive flathub \
+            org.gnome.Platform//${{ env.RUNTIME_VERSION }} \
+            org.gnome.Sdk//${{ env.RUNTIME_VERSION }} \
+            org.freedesktop.Sdk.Extension.rust-stable//${{ env.SDK_EXT_VERSION }} \
+            org.freedesktop.Sdk.Extension.llvm20//${{ env.SDK_EXT_VERSION }}
+
+      - name: Check the vendored crate list matches Cargo.lock
+        run: |
+          python3 build-aux/gen-cargo-sources.py
+          git diff --exit-code build-aux/cargo-sources.json \
+            || { echo "::error::build-aux/cargo-sources.json is stale - run build-aux/gen-cargo-sources.py"; exit 1; }
+
+      - name: Build
+        run: |
+          flatpak-builder --user --repo=repo --force-clean --disable-rofiles-fuse \
+            build-dir ${{ env.APP_ID }}.json
+
+      - name: Bundle
+        run: flatpak build-bundle repo ${{ env.BUNDLE }} ${{ env.APP_ID }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vocalis-flatpak
+          path: ${{ env.BUNDLE }}
+          if-no-files-found: error
+
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${GITHUB_REF_NAME}" "${BUNDLE}" --clobber
+
+  test:
+    name: Cargo test
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpipewire-0.3-dev libgtk-4-dev libadwaita-1-dev libclang-dev
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+
+      - run: cargo test --locked

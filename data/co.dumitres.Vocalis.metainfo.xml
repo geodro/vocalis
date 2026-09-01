@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>co.dumitres.Vocalis</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+
+  <name>Vocalis</name>
+  <summary>Broadcast voice chain for your microphone</summary>
+
+  <description>
+    <p>
+      Vocalis turns any microphone into a broadcast-sounding one. It creates a
+      processed virtual microphone that every other application can record from,
+      while you shape the sound live and hear the result on your headphones.
+    </p>
+    <p>The signal chain, in order:</p>
+    <ul>
+      <li>High-pass filter to remove rumble and handling noise</li>
+      <li>Noise gate with threshold, range, attack, hold and release</li>
+      <li>Compressor with soft knee, ratio, attack, release and make-up gain</li>
+      <li>De-esser that tames sibilance without dulling the voice</li>
+      <li>Three-band equaliser: low shelf, parametric mid, high shelf</li>
+      <li>Peak limiter with an adjustable ceiling</li>
+    </ul>
+    <p>
+      All processing is done by Vocalis itself on top of PipeWire. No external
+      plug-in packs, no audio server other than the one you already run.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">co.dumitres.Vocalis.desktop</launchable>
+
+  <developer id="co.dumitres">
+    <name>George Dumitrescu</name>
+  </developer>
+
+  <content_rating type="oars-1.1"/>
+
+  <branding>
+    <color type="primary" scheme_preference="light">#99c1f1</color>
+    <color type="primary" scheme_preference="dark">#1c71d8</color>
+  </branding>
+
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+  </categories>
+
+  <keywords>
+    <keyword>microphone</keyword>
+    <keyword>equalizer</keyword>
+    <keyword>compressor</keyword>
+    <keyword>noise gate</keyword>
+    <keyword>de-esser</keyword>
+    <keyword>PipeWire</keyword>
+  </keywords>
+
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+    <control>touch</control>
+  </supports>
+
+  <requires>
+    <display_length compare="ge">560</display_length>
+  </requires>
+
+  <screenshots>
+    <screenshot type="default">
+      <caption>The full voice chain with live meters</caption>
+      <image>https://raw.githubusercontent.com/geodro/vocalis/main/data/screenshots/main.png</image>
+    </screenshot>
+  </screenshots>
+
+  <url type="homepage">https://github.com/geodro/vocalis</url>
+  <url type="bugtracker">https://github.com/geodro/vocalis/issues</url>
+
+  <releases>
+    <release version="0.1.0" date="2026-09-01">
+      <description>
+        <p>First release.</p>
+      </description>
+    </release>
+  </releases>
+</component>

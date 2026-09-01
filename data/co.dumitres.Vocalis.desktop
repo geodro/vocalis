@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Vocalis
+GenericName=Microphone Processor
+Comment=Broadcast voice chain for your microphone
+Exec=vocalis
+Icon=co.dumitres.Vocalis
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Mixer;
+Keywords=microphone;mic;voice;audio;eq;equalizer;compressor;gate;de-esser;limiter;pipewire;broadcast;podcast;streaming;
+StartupNotify=true
