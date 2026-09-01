@@ -51,9 +51,10 @@ while you turn the knobs, then close the window: it keeps working from the tray.
   gate, the compressor and the de‑esser, so you can see *which* stage is working.
 - 🖥️ **Monochrome tray icon.** Closing the window hides it — the processed mic keeps
   running. The tray toggles processing and monitoring, reopens the window, and quits.
-- 🚀 **Start with the system.** One switch writes an XDG autostart entry that launches
-  Vocalis `--hidden`: at login it is in the tray with the mic already processed, no
-  window in your face.
+- 🚀 **Start with the system.** One switch and Vocalis launches `--hidden` at login:
+  it is in the tray with the mic already processed, no window in your face. Under
+  Flatpak this goes through the desktop's background portal, so your desktop asks
+  you once and stays in charge of the permission.
 - 🔒 **Exactly one instance.** Launching it again re‑presents the existing window
   instead of publishing a second virtual microphone.
 - 📦 **Flatpak‑first.** Sandboxed, no host packages, no `sudo`.
@@ -218,9 +219,10 @@ clients.
 - **The tray icon is missing.** Your desktop needs a StatusNotifier host. KDE Plasma
   has one built in; on GNOME install the AppIndicator extension. Vocalis still runs
   fine without one — it just cannot be reopened from the tray.
-- **Autostart didn't stick.** The switch writes
-  `~/.config/autostart/co.dumitres.Vocalis.desktop`. If it flips itself back off, the
-  file could not be written and the error is on stderr.
+- **Autostart didn't stick.** Under Flatpak the switch asks the background portal,
+  which is allowed to say no — if it flips itself back off, the desktop refused it
+  (GNOME lists it under Settings → Apps → Vocalis → Background). Run from source it
+  writes `~/.config/autostart/co.dumitres.Vocalis.desktop`, and any error is on stderr.
 - **Nothing at all is running.** `pw-cli info 0` has to work first — everything here
   assumes a live PipeWire session.
 

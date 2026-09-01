@@ -1,7 +1,7 @@
 //! The window. Every control writes straight into the atomic `Params` the audio
 //! thread reads, so moving a slider is audible on the next block.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -154,12 +154,31 @@ pub fn build_window(
         .subtitle("Runs hidden in the tray at login")
         .active(autostart::is_enabled())
         .build();
-    startup_row.connect_active_notify(|row| {
-        if let Err(e) = autostart::set(row.is_active()) {
-            eprintln!("vocalis: cannot change the autostart entry: {e}");
-            // Never lie about it: put the switch back where the filesystem is.
-            row.set_active(autostart::is_enabled());
+    // Putting the switch back after a refusal flips `active` again, and without
+    // this guard that second notify would fire a second portal request.
+    let syncing = Rc::new(Cell::new(false));
+    startup_row.connect_active_notify(move |row| {
+        if syncing.get() {
+            return;
         }
+        let wanted = row.is_active();
+        let row = row.clone();
+        let syncing = syncing.clone();
+        glib::spawn_future_local(async move {
+            // Never lie about it: the switch ends up where the system really is.
+            let actual = match autostart::set(wanted).await {
+                Ok(actual) => actual,
+                Err(e) => {
+                    eprintln!("vocalis: cannot change the autostart entry: {e:#}");
+                    autostart::is_enabled()
+                }
+            };
+            if actual != wanted {
+                syncing.set(true);
+                row.set_active(actual);
+                syncing.set(false);
+            }
+        });
     });
     input.add(&startup_row);
 
