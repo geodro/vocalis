@@ -1,6 +1,8 @@
 // No console window behind the app on Windows.
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+#[cfg(target_os = "linux")]
+mod appimage;
 mod audio;
 mod autostart;
 mod config;
@@ -11,6 +13,7 @@ mod layout;
 mod params;
 mod tray;
 mod ui;
+mod update;
 
 use std::cell::RefCell;
 use std::process::ExitCode;
@@ -30,6 +33,7 @@ pub struct Shared {
     pub meters: Arc<params::Meters>,
     pub engine: audio::Engine,
     pub config: RefCell<config::Config>,
+    pub update: update::Shared,
 }
 
 impl Shared {
@@ -63,7 +67,7 @@ fn main() -> ExitCode {
         Ok(engine) => engine,
         Err(e) => return fail(&format!("cannot start the audio engine: {e:#}")),
     };
-    let shared = Rc::new(Shared { params, meters, engine, config: RefCell::new(config) });
+    let shared = Rc::new(Shared { params, meters, engine, config: RefCell::new(config), update: update::watch() });
 
     let app = gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
@@ -118,7 +122,9 @@ fn watch_requests(shared: Rc<Shared>, instance: Instance, cx: &mut App) {
             if requests.take_show() || instance.take_show_request() {
                 cx.update(|cx| ui::show(&shared, cx));
             }
-            if requests.take_quit() {
+            // The new version is in place and starts once this one is gone.
+            let updated = shared.update.lock().is_ok_and(|state| *state == update::State::Done);
+            if requests.take_quit() || updated {
                 shared.save();
                 cx.update(|cx| cx.quit());
                 return;

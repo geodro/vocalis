@@ -115,6 +115,10 @@ cable instead. Install one once: [VB‑CABLE](https://vb-audio.com/Cable/) on Wi
 or [BlackHole](https://existential.audio/blackhole/) on macOS. Vocalis finds it by
 itself and shows you which microphone to pick in your other apps.
 
+Both, and the AppImage, update themselves: when a new release is out, a row at the
+top of the window offers to install it and restart. The download is checked against
+the SHA‑256 that GitHub publishes for it.
+
 Neither download is signed with a paid certificate yet. Windows SmartScreen asks
 once (*More info → Run anyway*); on macOS allow it under *System Settings → Privacy &
 Security → Open Anyway*.
