@@ -1,13 +1,13 @@
 # 🎙️ Vocalis
 
-### Broadcast‑radio voice for your microphone, on **pure PipeWire**
+### Broadcast‑radio voice for your microphone, on Linux, Windows and macOS
 
 Point it at your microphone and it publishes a second, **processed** one that every
 app can record from — gated, compressed, de‑essed, EQ'd and limited. Hear yourself
 while you turn the knobs, then close the window: it keeps working from the tray.
 
 ![PipeWire](https://img.shields.io/badge/PipeWire-native-1d99f3)
-![GTK4](https://img.shields.io/badge/GTK-4%20%2F%20libadwaita-4a86cf?logo=gnome&logoColor=white)
+![GPUI](https://img.shields.io/badge/UI-GPUI-4a86cf)
 ![Rust](https://img.shields.io/badge/Rust-2024-000000?logo=rust&logoColor=white)
 ![Flatpak](https://img.shields.io/badge/Flatpak-ready-4a90d9?logo=flatpak&logoColor=white)
 ![No plug-in packs](https://img.shields.io/badge/LADSPA%2FLV2-not%20required-2ea043)
@@ -105,7 +105,21 @@ PipeWire, with a slider for every parameter and no graph to wire up.
 
 ## 📦 Installation
 
-### Option A — the pre‑built bundle (recommended)
+### Windows and macOS
+
+Download `vocalis-setup.exe` or `Vocalis.dmg` from the
+[latest release](https://github.com/geodro/vocalis/releases/latest).
+
+Only a driver can add a microphone to these systems, so Vocalis plays into a virtual
+cable instead. Install one once: [VB‑CABLE](https://vb-audio.com/Cable/) on Windows
+or [BlackHole](https://existential.audio/blackhole/) on macOS. Vocalis finds it by
+itself and shows you which microphone to pick in your other apps.
+
+Neither download is signed with a paid certificate yet. Windows SmartScreen asks
+once (*More info → Run anyway*); on macOS allow it under *System Settings → Privacy &
+Security → Open Anyway*.
+
+### Linux, option A — the pre‑built bundle (recommended)
 
 Every push builds an installable `.flatpak` bundle in CI. Grab it from the
 [latest release](https://github.com/geodro/vocalis/releases/latest), or straight from
@@ -119,26 +133,31 @@ flatpak run co.dumitres.Vocalis
 
 No `sudo`, and it brings its own runtime.
 
-### Option B — build the Flatpak yourself
+### Linux, AppImage
+
+Download `Vocalis-x86_64.AppImage` from the
+[latest release](https://github.com/geodro/vocalis/releases/latest), make it
+executable and run it. It needs PipeWire on the system, like the other options.
+
+### Linux, option B — build the Flatpak yourself
 
 ```bash
 git clone https://github.com/geodro/vocalis.git
 cd vocalis
-flatpak install --user -y flathub org.gnome.Sdk//49 \
-  org.freedesktop.Sdk.Extension.rust-stable//25.08 \
+flatpak install --user -y flathub org.gnome.Sdk//50 org.gnome.Platform//50 \
   org.freedesktop.Sdk.Extension.llvm20//25.08
 flatpak run org.flatpak.Builder --force-clean --user --install build-dir co.dumitres.Vocalis.json
 flatpak run co.dumitres.Vocalis
 ```
 
-### Option C — run it from the source tree
+### Linux, option C — run it from the source tree
 
 ```bash
 cargo build --release
 ./target/release/vocalis
 ```
 
-Needs the `libpipewire-0.3`, `gtk4` and `libadwaita` development packages, plus
+Needs the `libpipewire-0.3`, `libxkbcommon`, `wayland` and `libxcb` development packages, plus
 `libclang` for the PipeWire bindings.
 
 ### Uninstall
@@ -177,6 +196,9 @@ Settings and the chosen microphone are saved on close and restored next launch.
 ---
 
 ## 🧠 How it works
+
+This describes Linux. Windows and macOS run the same chain over WASAPI and Core Audio
+(`src/audio/cable.rs`), with a virtual cable standing in for the published source.
 
 Vocalis is a PipeWire **client**, not a server module — which is what lets it live in
 a sandbox. It runs its own main loop on a dedicated thread and owns three streams: a
@@ -254,7 +276,7 @@ flatpak run --command=flatpak-builder-lint org.flatpak.Builder builddir build-di
 Inspired by Logitech's **Blue VO!CE**, and built on the work of the
 [PipeWire](https://pipewire.org/) project and the
 [pipewire‑rs](https://gitlab.freedesktop.org/pipewire/pipewire-rs) /
-[gtk‑rs](https://gtk-rs.org/) bindings.
+[GPUI](https://gpui.rs/) / [GPUI Kit](https://gpui-kit.com/) libraries.
 
 ## 📄 License
 

@@ -1,31 +1,16 @@
 //! Status-notifier tray icon. It only flips atomics; the GTK timer in `ui` picks
 //! the changes up on the main thread, so no widget is ever touched from here.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::cell::Cell;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use ksni::blocking::TrayMethods;
 
+use super::{Requests, APP_ID};
 use crate::params::{Atomizable, Params};
 
-pub const APP_ID: &str = "co.dumitres.Vocalis";
 const ICON: &str = "co.dumitres.Vocalis-symbolic";
-
-/// Set by the tray thread, consumed by the UI timer.
-#[derive(Debug, Default)]
-pub struct Requests {
-    pub show: AtomicBool,
-    pub quit: AtomicBool,
-}
-
-impl Requests {
-    pub fn take_show(&self) -> bool {
-        self.show.swap(false, Ordering::Relaxed)
-    }
-    pub fn take_quit(&self) -> bool {
-        self.quit.swap(false, Ordering::Relaxed)
-    }
-}
 
 pub struct VocalisTray {
     params: Arc<Params>,
@@ -115,14 +100,33 @@ fn icon_theme_path() -> String {
     String::new()
 }
 
-/// Dropping the handle removes the icon, so the caller must keep it alive.
-pub type Handle = ksni::blocking::Handle<VocalisTray>;
+/// Dropping it removes the icon, so the caller must keep it alive.
+pub struct Handle {
+    tray: ksni::blocking::Handle<VocalisTray>,
+    params: Arc<Params>,
+    shown: Cell<(bool, bool)>,
+}
+
+impl Handle {
+    /// The menu is only rebuilt when asked to, so its ticks would otherwise miss
+    /// whatever is switched in the window.
+    pub fn sync(&self) {
+        let now = ticks(&self.params);
+        if self.shown.replace(now) != now {
+            self.tray.update(|_| {});
+        }
+    }
+}
+
+fn ticks(params: &Params) -> (bool, bool) {
+    (<bool as Atomizable>::get(&params.enabled), <bool as Atomizable>::get(&params.monitor_on))
+}
 
 /// Returns the tray handle; dropping it removes the icon, so keep it alive.
 pub fn spawn(params: Arc<Params>, requests: Arc<Requests>) -> Option<Handle> {
-    let tray = VocalisTray { params, requests };
+    let tray = VocalisTray { params: params.clone(), requests };
     match tray.disable_dbus_name(in_flatpak()).spawn() {
-        Ok(handle) => Some(handle),
+        Ok(tray) => Some(Handle { tray, shown: Cell::new(ticks(&params)), params }),
         Err(e) => {
             eprintln!("vocalis: no system tray available: {e}");
             None

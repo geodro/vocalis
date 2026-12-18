@@ -118,6 +118,7 @@ impl Biquad {
         y
     }
 
+    #[cfg(target_os = "linux")]
     fn reset(&mut self) {
         self.z1 = 0.0;
         self.z2 = 0.0;
@@ -233,6 +234,7 @@ impl Chain {
         }
     }
 
+    #[cfg(target_os = "linux")]
     pub fn set_rate(&mut self, rate: f32) {
         if (rate - self.rate).abs() < 0.5 {
             return;

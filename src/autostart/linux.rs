@@ -75,9 +75,7 @@ fn write_entry(enabled: bool) -> io::Result<()> {
         return remove(&path);
     }
 
-    let exec = std::env::current_exe()
-        .map(|p| format!("{} --hidden", p.display()))
-        .unwrap_or_else(|_| "vocalis --hidden".into());
+    let exec = launch_command();
 
     let contents = format!(
         "[Desktop Entry]\n\
@@ -96,9 +94,32 @@ fn write_entry(enabled: bool) -> io::Result<()> {
     std::fs::write(&path, contents)
 }
 
+/// An AppImage runs from a mount point that changes on every launch; its runtime
+/// sets `APPIMAGE` to the file that stays put.
+fn launch_command() -> String {
+    if let Some(appimage) = std::env::var_os("APPIMAGE") {
+        return format!("{} --hidden", PathBuf::from(appimage).display());
+    }
+    std::env::current_exe()
+        .map(|p| format!("{} --hidden", p.display()))
+        .unwrap_or_else(|_| "vocalis --hidden".into())
+}
+
 fn remove(path: &PathBuf) -> io::Result<()> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_appimage_starts_from_its_file_not_its_mount() {
+        // SAFETY: no other test reads or writes this variable.
+        unsafe { std::env::set_var("APPIMAGE", "/home/me/Apps/Vocalis.AppImage") };
+        assert_eq!(launch_command(), "/home/me/Apps/Vocalis.AppImage --hidden");
     }
 }

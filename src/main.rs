@@ -1,82 +1,129 @@
+// No console window behind the app on Windows.
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
 mod audio;
 mod autostart;
 mod config;
+mod desktop_colors;
 mod dsp;
+mod instance;
+mod layout;
 mod params;
 mod tray;
 mod ui;
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
+use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
-use adw::prelude::*;
-use gtk::glib;
+use gpui_kit::{App, QuitMode};
 
+use instance::Instance;
+use params::Atomizable;
 
-/// Kept alive for the lifetime of the process: dropping either would tear down
-/// the PipeWire nodes or the tray icon.
-struct Running {
-    _engine: Rc<audio::Engine>,
-    _tray: Option<tray::Handle>,
+/// Everything that outlives the window: closing it only drops the view, the
+/// processing carries on from here.
+pub struct Shared {
+    pub params: Arc<params::Params>,
+    pub meters: Arc<params::Meters>,
+    pub engine: audio::Engine,
+    pub config: RefCell<config::Config>,
 }
 
-fn main() -> glib::ExitCode {
-    let config = Rc::new(RefCell::new(config::Config::load()));
-    let params = Arc::new(params::Params::new(&config.borrow().settings));
-    let meters = Arc::new(params::Meters::default());
-    let requests = Arc::new(tray::Requests::default());
+impl Shared {
+    fn save(&self) {
+        let mut config = self.config.borrow_mut();
+        config.settings = self.params.snapshot();
+        config.save();
+    }
+}
 
+fn main() -> ExitCode {
     // Autostart launches us with --hidden so login does not throw a window at you.
-    let start_hidden = Cell::new(std::env::args().any(|arg| arg == "--hidden"));
+    let start_hidden = std::env::args().any(|arg| arg == "--hidden");
 
-    let app = adw::Application::builder()
-        .application_id(tray::APP_ID)
-        .build();
-
-    // GtkApplication already keeps this a single instance; building the engine
-    // inside `activate` rather than in `main` is what stops a second launch from
-    // publishing a second set of PipeWire nodes before it hands over to the first.
-    let running: RefCell<Option<Running>> = RefCell::new(None);
-
-    app.connect_activate(move |app| {
-        if let Some(window) = app.windows().first() {
-            window.present();
-            return;
+    let instance = match Instance::claim(&config::dir()) {
+        Ok(Some(instance)) => instance,
+        Ok(None) if start_hidden => return ExitCode::SUCCESS,
+        Ok(None) => {
+            return match instance::request_show(&config::dir()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => fail(&format!("already running, but cannot reach it: {e}")),
+            };
         }
+        Err(e) => return fail(&format!("cannot use {}: {e}", config::dir().display())),
+    };
 
-        let engine = match audio::Engine::start(
-            params.clone(),
-            meters.clone(),
-            config.borrow().capture_target.clone(),
-        ) {
-            Ok(engine) => Rc::new(engine),
-            Err(e) => {
-                eprintln!("vocalis: cannot reach PipeWire: {e:#}");
-                app.quit();
+    let config = config::Config::load();
+    let params = Arc::new(params::Params::new(&config.settings));
+    let meters = Arc::new(params::Meters::default());
+    let engine = match audio::Engine::start(params.clone(), meters.clone(), config.capture_target.clone()) {
+        Ok(engine) => engine,
+        Err(e) => return fail(&format!("cannot start the audio engine: {e:#}")),
+    };
+    let shared = Rc::new(Shared { params, meters, engine, config: RefCell::new(config) });
+
+    let app = gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .with_quit_mode(QuitMode::Explicit);
+    // Clicking the Dock icon while the window is closed. macOS only.
+    app.on_reopen({
+        let shared = shared.clone();
+        move |cx| ui::show(&shared, cx)
+    });
+    app.run(move |cx| {
+            gpui_kit::init(cx);
+            desktop_colors::watch(cx);
+            cx.on_window_closed({
+                let shared = shared.clone();
+                move |_, _| shared.save()
+            })
+            .detach();
+            if !start_hidden {
+                ui::show(&shared, cx);
+            }
+            watch_requests(shared, instance, cx);
+        });
+    ExitCode::SUCCESS
+}
+
+fn fail(message: &str) -> ExitCode {
+    eprintln!("vocalis: {message}");
+    ExitCode::FAILURE
+}
+
+/// The tray and second launches live outside the UI thread; they leave a request
+/// behind and this picks it up, whether or not a window is open.
+fn watch_requests(shared: Rc<Shared>, instance: Instance, cx: &mut App) {
+    let requests = Arc::new(tray::Requests::default());
+    let tray = tray::spawn(shared.params.clone(), requests.clone());
+    let mut monitor_on = <bool as Atomizable>::get(&shared.params.monitor_on);
+
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(Duration::from_millis(50)).await;
+
+            // Also what keeps the icon alive: dropping the handle removes it.
+            if let Some(tray) = &tray {
+                tray.sync();
+            }
+
+            let wanted = <bool as Atomizable>::get(&shared.params.monitor_on);
+            if wanted != monitor_on {
+                shared.engine.set_monitor(wanted);
+                monitor_on = wanted;
+            }
+            if requests.take_show() || instance.take_show_request() {
+                cx.update(|cx| ui::show(&shared, cx));
+            }
+            if requests.take_quit() {
+                shared.save();
+                cx.update(|cx| cx.quit());
                 return;
             }
-        };
-
-        let tray = tray::spawn(params.clone(), requests.clone());
-
-        let window = ui::build_window(
-            app,
-            params.clone(),
-            meters.clone(),
-            engine.clone(),
-            config.clone(),
-            requests.clone(),
-        );
-        if start_hidden.replace(false) {
-            window.set_visible(false);
-        } else {
-            window.present();
         }
-
-        *running.borrow_mut() = Some(Running { _engine: engine, _tray: tray });
-    });
-
-    // GTK would choke on --hidden; we read the flag ourselves above.
-    app.run_with_args::<&str>(&[])
+    })
+    .detach();
 }

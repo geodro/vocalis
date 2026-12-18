@@ -5,31 +5,26 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use anyhow::Result;
 use pipewire as pw;
 use pw::{properties::properties, spa};
-use ringbuf::traits::{Consumer, Observer, Producer, Split};
+use ringbuf::traits::{Producer, Split};
 use ringbuf::{HeapCons, HeapProd, HeapRb};
 use spa::pod::Pod;
 
+use super::{DeviceInfo, Playout, RING_SAMPLES};
 use crate::dsp::{db_to_lin, Chain};
 use crate::params::{Meters, Params};
 
-pub const SOURCE_NODE_NAME: &str = "vocalis_source";
-pub const SOURCE_DESCRIPTION: &str = "Vocalis (processed mic)";
+const SOURCE_NODE_NAME: &str = "vocalis_source";
+const SOURCE_DESCRIPTION: &str = "Vocalis (processed mic)";
 const LINK_GROUP: &str = "vocalis";
-const RING_SAMPLES: usize = 32_768;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DeviceInfo {
-    pub name: String,
-    pub description: String,
-}
-
-pub enum Cmd {
+enum Cmd {
     SetCaptureTarget(Option<String>),
     SetMonitor(bool),
     Quit,
@@ -62,8 +57,20 @@ impl Engine {
         Ok(Self { sender, devices, handle: Some(handle) })
     }
 
+    /// An engine with no audio behind it, so UI tests never touch a live session.
+    #[cfg(test)]
+    pub fn disconnected(devices: Vec<DeviceInfo>) -> Self {
+        let (sender, _) = pw::channel::channel::<Cmd>();
+        Self { sender, devices: Arc::new(Mutex::new(devices)), handle: None }
+    }
+
     pub fn devices(&self) -> Vec<DeviceInfo> {
         self.devices.lock().map(|d| d.clone()).unwrap_or_default()
+    }
+
+    /// The microphone other apps should pick.
+    pub fn published_as(&self) -> Option<String> {
+        Some(SOURCE_DESCRIPTION.into())
     }
 
     pub fn set_capture_target(&self, target: Option<String>) {
@@ -92,6 +99,8 @@ struct CaptureState {
     meters: Arc<Meters>,
     to_source: HeapProd<f32>,
     to_monitor: HeapProd<f32>,
+    /// How many samples the microphone delivers at a time.
+    block: Arc<AtomicUsize>,
     scratch: Vec<f32>,
 }
 
@@ -147,19 +156,22 @@ fn run(
     let monitor_rb = HeapRb::<f32>::new(RING_SAMPLES);
     let (monitor_prod, monitor_cons) = monitor_rb.split();
 
+    let capture_block = Arc::new(AtomicUsize::new(0));
+
     let state = Rc::new(RefCell::new(CaptureState {
         chain: Chain::new(48_000.0),
         params: params.clone(),
         meters,
         to_source: source_prod,
         to_monitor: monitor_prod,
+        block: capture_block.clone(),
         scratch: Vec::with_capacity(8192),
     }));
 
     let _registry_listener = watch_sources(&registry, devices);
 
-    let _source = build_source_stream(&core, source_cons)?;
-    let monitor = build_monitor_stream(&core, monitor_cons, params.clone())?;
+    let _source = build_source_stream(&core, source_cons, capture_block.clone())?;
+    let monitor = build_monitor_stream(&core, monitor_cons, capture_block.clone(), params.clone())?;
     monitor.0.set_active(params.snapshot().monitor_on)?;
 
     // Rebuilt from scratch whenever the user picks another microphone -- pw_stream
@@ -305,9 +317,10 @@ fn build_capture_stream(
                 }
 
                 let mut st = state.borrow_mut();
-                let CaptureState { chain, params, meters, to_source, to_monitor, scratch } = &mut *st;
+                let CaptureState { chain, params, meters, to_source, to_monitor, block, scratch } = &mut *st;
 
                 bytes_to_f32(&bytes[offset..end], scratch);
+                block.store(scratch.len(), Ordering::Relaxed);
                 let settings = params.snapshot();
                 chain.process(scratch, &settings, meters);
 
@@ -336,6 +349,7 @@ fn build_capture_stream(
 fn build_source_stream(
     core: &pw::core::CoreRc,
     cons: HeapCons<f32>,
+    capture_block: Arc<AtomicUsize>,
 ) -> Result<(pw::stream::StreamRc, pw::stream::StreamListener<()>)> {
     let props = properties! {
         *pw::keys::MEDIA_TYPE => "Audio",
@@ -348,14 +362,14 @@ fn build_source_stream(
     };
 
     let stream = pw::stream::StreamRc::new(core.clone(), "vocalis-source", props)?;
-    let state = Rc::new(RefCell::new((cons, Vec::<f32>::with_capacity(8192))));
+    let state = Rc::new(RefCell::new((cons, Playout::default(), Vec::<f32>::with_capacity(8192))));
 
     let listener = stream
         .add_local_listener_with_user_data(())
         .process(move |stream, _| {
             let mut st = state.borrow_mut();
-            let (cons, scratch) = &mut *st;
-            drain_playback(stream, cons, scratch, 1, 1.0);
+            let (cons, playout, scratch) = &mut *st;
+            drain_playback(stream, cons, playout, &capture_block, scratch, 1, 1.0);
         })
         .register()?;
 
@@ -374,6 +388,7 @@ fn build_source_stream(
 fn build_monitor_stream(
     core: &pw::core::CoreRc,
     cons: HeapCons<f32>,
+    capture_block: Arc<AtomicUsize>,
     params: Arc<Params>,
 ) -> Result<(pw::stream::StreamRc, pw::stream::StreamListener<()>)> {
     let props = properties! {
@@ -385,15 +400,15 @@ fn build_monitor_stream(
     };
 
     let stream = pw::stream::StreamRc::new(core.clone(), "vocalis-monitor", props)?;
-    let state = Rc::new(RefCell::new((cons, Vec::<f32>::with_capacity(8192))));
+    let state = Rc::new(RefCell::new((cons, Playout::default(), Vec::<f32>::with_capacity(8192))));
 
     let listener = stream
         .add_local_listener_with_user_data(())
         .process(move |stream, _| {
             let mut st = state.borrow_mut();
-            let (cons, scratch) = &mut *st;
+            let (cons, playout, scratch) = &mut *st;
             let gain = db_to_lin(<f32 as crate::params::Atomizable>::get(&params.monitor_gain_db));
-            drain_playback(stream, cons, scratch, 2, gain);
+            drain_playback(stream, cons, playout, &capture_block, scratch, 2, gain);
         })
         .register()?;
 
@@ -412,10 +427,11 @@ fn build_monitor_stream(
 }
 
 /// Fills one output buffer from `cons`, duplicating mono to `channels`.
-/// Underruns become silence; a backlog is dropped so latency cannot creep up.
 fn drain_playback(
     stream: &pw::stream::Stream,
     cons: &mut HeapCons<f32>,
+    playout: &mut Playout,
+    capture_block: &AtomicUsize,
     scratch: &mut Vec<f32>,
     channels: usize,
     gain: f32,
@@ -432,20 +448,9 @@ fn drain_playback(
     }
     let frames = if requested > 0 { requested.min(capacity) } else { capacity };
 
-    // A backlog -- nobody was recording from us for a while -- would otherwise
-    // become permanent delay, so throw it away before reading this block.
-    let mut sink = [0.0f32; 1024];
-    while cons.occupied_len() > frames * 3 {
-        let drop_n = (cons.occupied_len() - frames).min(sink.len());
-        if cons.pop_slice(&mut sink[..drop_n]) == 0 {
-            break;
-        }
-    }
-
     scratch.clear();
     scratch.resize(frames, 0.0);
-    let got = cons.pop_slice(&mut scratch[..]);
-    scratch[got..].fill(0.0);
+    playout.read(cons, capture_block.load(Ordering::Relaxed), scratch);
 
     if let Some(bytes) = data.data() {
         for (frame, sample) in scratch.iter().enumerate() {
