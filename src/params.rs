@@ -75,6 +75,10 @@ declare_params! {
     hpf_on: bool = true,
     hpf_freq: f32 = 80.0,
 
+    // Off by default: it changes how a voice sounds, so it is the user's call.
+    noise_on: bool = false,
+    noise_amount: f32 = 100.0,
+
     gate_on: bool = true,
     gate_threshold_db: f32 = -45.0,
     gate_range_db: f32 = -50.0,

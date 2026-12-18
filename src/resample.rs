@@ -1,6 +1,6 @@
 //! Microphone, cable and headphones each run at their own sample rate, and forcing
-//! one on them would change it for every other app too. Linear interpolation is
-//! plenty for a voice at these rates.
+//! one on them would change it for every other app too; RNNoise only knows
+//! 48 kHz. Linear interpolation is plenty for a voice at these rates.
 
 pub struct Resampler {
     from: u64,
@@ -24,11 +24,16 @@ impl Resampler {
         }
     }
 
+    /// How much input the next `fill` of `out` samples will read.
+    pub fn needed(&self, out: usize) -> usize {
+        ((self.position + self.from * out as u64) / self.to) as usize
+    }
+
     /// Fills `out`, calling `read` once with a buffer of exactly the input it takes.
     pub fn fill(&mut self, out: &mut [f32], read: impl FnOnce(&mut [f32])) {
-        let needed = (self.position + self.from * out.len() as u64) / self.to;
+        let needed = self.needed(out.len());
         self.input.clear();
-        self.input.resize(needed as usize, 0.0);
+        self.input.resize(needed, 0.0);
         read(&mut self.input);
 
         let mut input = self.input.iter();

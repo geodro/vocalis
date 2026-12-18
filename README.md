@@ -3,7 +3,7 @@
 ### Broadcast‑radio voice for your microphone, on Linux, Windows and macOS
 
 Point it at your microphone and it publishes a second, **processed** one that every
-app can record from — gated, compressed, de‑essed, EQ'd and limited. Hear yourself
+app can record from — denoised, gated, compressed, de‑essed, EQ'd and limited. Hear yourself
 while you turn the knobs, then close the window: it keeps working from the tray.
 
 ![PipeWire](https://img.shields.io/badge/PipeWire-native-1d99f3)
@@ -29,6 +29,9 @@ while you turn the knobs, then close the window: it keeps working from the tray.
   the output gain, so what lands in your headphones is byte‑for‑byte what the other
   side receives. **Monitor level** changes your playback only; it never touches the
   signal apps record.
+- 🤫 **Noise suppression.** RNNoise removes steady background noise (fans,
+  hum, keyboard clatter between words) while you talk, which a gate cannot do.
+  Off by default; *Amount* mixes it with the untouched signal.
 - 🚪 **Noise gate.** Threshold, range, attack, hold and release, with hysteresis and
   a hold timer so the tail of a word never gets chopped.
 - 🎛️ **Compressor.** Soft knee, ratio, attack, release and make‑up gain — the part
@@ -69,7 +72,8 @@ while you turn the knobs, then close the window: it keeps working from the tray.
 ```mermaid
 flowchart LR
     MIC["🎤 Your mic<br/>(any PipeWire source)"] --> HPF["High-pass"]
-    HPF --> GATE["Noise gate"]
+    HPF --> NS["Noise suppression"]
+    NS --> GATE["Noise gate"]
     GATE --> COMP["Compressor"]
     COMP --> DEESS["De-esser"]
     DEESS --> EQ["3-band EQ"]
@@ -186,6 +190,7 @@ you are talking through.
 | **Input** | The raw device to listen to, input gain, and the autostart switch. `System default` follows whatever the desktop calls the default microphone. |
 | **Monitor** | *Hear myself* and its level. Playback only — it never changes what other apps receive. |
 | **High‑pass filter** | Rumble, desk thumps, air conditioning. 80–120 Hz suits most voices. |
+| **Noise suppression** | Fans, hum, a noisy room. Start at 100 % and lower *Amount* if your voice starts to sound watery. Adds 10–20 ms of delay. |
 | **Noise gate** | *Threshold* just above your room noise; raise *Hold* if word endings get clipped; *Range* is how far a closed gate ducks, not a hard mute. |
 | **Compressor** | Lower *Threshold* / raise *Ratio* for a denser voice; *Knee* softens the onset; *Make‑up* brings the level back. Watch its gain‑reduction readout — 4–8 dB on peaks is a good place to live. |
 | **De‑esser** | *Frequency* around 5–8 kHz, then lower *Threshold* until the readout only moves on "s" sounds. |
@@ -221,7 +226,9 @@ Parameters cross from the GUI to the audio thread as plain atomics — no locks,
 allocation, nothing that can block a realtime callback. The chain snapshots them once
 per block and only recomputes filter coefficients when something actually changed.
 
-The chain itself, in signal order: high‑pass biquad → gate (peak follower with
+The chain itself, in signal order: high‑pass biquad → RNNoise (through
+[nnnoiseless](https://github.com/jneem/nnnoiseless), on 480‑sample frames at
+48 kHz, resampled when the device runs at another rate) → gate (peak follower with
 hysteresis and a hold counter) → feed‑forward compressor with a soft‑knee curve in
 the log domain → de‑esser splitting at an adjustable frequency and recombining as
 `low + gain × high` → low shelf, peaking mid and high shelf → output gain → peak
@@ -281,7 +288,9 @@ flatpak run --command=flatpak-builder-lint org.flatpak.Builder builddir build-di
 Inspired by Logitech's **Blue VO!CE**, and built on the work of the
 [PipeWire](https://pipewire.org/) project and the
 [pipewire‑rs](https://gitlab.freedesktop.org/pipewire/pipewire-rs) /
-[GPUI](https://gpui.rs/) / [GPUI Kit](https://gpui-kit.com/) libraries.
+[GPUI](https://gpui.rs/) / [GPUI Kit](https://gpui-kit.com/) libraries. Noise
+suppression is Xiph's [RNNoise](https://jmvalin.ca/demo/rnnoise/), via the
+[nnnoiseless](https://github.com/jneem/nnnoiseless) port.
 
 ## 📄 License
 

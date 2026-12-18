@@ -12,8 +12,6 @@ mod cable;
 #[cfg(not(target_os = "linux"))]
 pub use cable::{Engine, CABLE};
 
-#[cfg(any(test, not(target_os = "linux")))]
-mod resample;
 
 use ringbuf::traits::{Consumer, Observer};
 use ringbuf::HeapCons;
