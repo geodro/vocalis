@@ -6,7 +6,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
@@ -21,11 +21,23 @@ use crate::desktop_colors::DesktopColors;
 use crate::layout::{knobs, peak_to_fill, Knob, Row, Section, CHAIN, INPUT, MONITOR};
 use crate::params::{Atomizable, Params};
 use crate::tray::APP_ID;
+use crate::update::{self, State};
 use crate::{autostart, Shared};
 
 /// For desktops that do not report an accent colour.
 const FALLBACK_ACCENT: u32 = 0x2ea043;
 const CONTROL_WIDTH: Pixels = px(240.);
+
+/// A single row framed like the sections below it.
+fn group(row: AnyElement, cx: &App) -> AnyElement {
+    div()
+        .rounded_xl()
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().group_box)
+        .child(row)
+        .into_any_element()
+}
 
 /// The room on the primary display, without panels and taskbars.
 fn screen_space(cx: &App) -> Option<Size<Pixels>> {
@@ -387,13 +399,34 @@ impl VocalisView {
             #[cfg(target_os = "linux")]
             None => return div().into_any_element(),
         };
-        div()
-            .rounded_xl()
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().group_box)
-            .child(row)
-            .into_any_element()
+        group(row, cx)
+    }
+
+    fn update_row(&self, cx: &App) -> Option<AnyElement> {
+        let state = self.shared.update.lock().ok()?.clone();
+        let row = match state {
+            State::Available(release) => {
+                let shared = self.shared.clone();
+                let button = Button::new("update")
+                    .primary()
+                    .label("Update and restart")
+                    .on_click(move |_, _, _| update::install(&shared.update));
+                labelled(&format!("Vocalis {} is available", release.version), None, button, cx)
+            }
+            State::Installing(release) => {
+                labelled(&format!("Installing Vocalis {}\u{2026}", release.version), None, div(), cx)
+            }
+            State::Failed(release, error) => {
+                let shared = self.shared.clone();
+                let button = Button::new("update")
+                    .label("Try again")
+                    .on_click(move |_, _, _| update::install(&shared.update));
+                let title = format!("Vocalis {} could not be installed", release.version);
+                labelled(&title, Some(&error), button, cx)
+            }
+            State::UpToDate | State::Done => return None,
+        };
+        Some(group(row, cx))
     }
 
     fn input_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -433,6 +466,9 @@ impl Render for VocalisView {
             sections.push(self.section(section, None, Vec::new(), cx).into_any_element());
         }
         sections.insert(0, self.published_row(cx));
+        if let Some(row) = self.update_row(cx) {
+            sections.insert(0, row);
+        }
 
         v_flex()
             .size_full()
@@ -479,8 +515,8 @@ fn value_label(text: String, cx: &App) -> Div {
 }
 
 fn labelled(
-    title: &'static str,
-    subtitle: Option<&'static str>,
+    title: &str,
+    subtitle: Option<&str>,
     control: impl IntoElement,
     cx: &App,
 ) -> AnyElement {
@@ -490,8 +526,8 @@ fn labelled(
         .py_2()
         .gap_4()
         .justify_between()
-        .child(v_flex().child(title).children(subtitle.map(|text| {
-            div().text_xs().text_color(cx.theme().muted_foreground).child(text)
+        .child(v_flex().child(title.to_string()).children(subtitle.map(|text| {
+            div().text_xs().text_color(cx.theme().muted_foreground).child(text.to_string())
         })))
         .child(control)
         .into_any_element()
@@ -553,6 +589,7 @@ mod tests {
             meters: Arc::new(Meters::default()),
             engine: Engine::disconnected(vec![device("a"), device("b")]),
             config: RefCell::new(config),
+            update: Default::default(),
         });
         cx.update(gpui_kit::init);
         let opened = cx.update(|cx| {
@@ -564,6 +601,20 @@ mod tests {
         cx.run_until_parked();
         let (window, view) = cx.foreground_executor().block_test(opened).unwrap();
         (shared, view, window)
+    }
+
+    #[gpui_kit::test]
+    fn the_update_button_starts_the_install(cx: &mut TestAppContext) {
+        let (shared, _, window) = open(Config::default(), cx);
+        *shared.update.lock().unwrap() = State::Available(update::Release::unreachable("9.9.9"));
+        window
+            .update(cx, |_, window, cx| {
+                window.render_frame(cx);
+                window.click("update", cx);
+            })
+            .unwrap();
+        let state = shared.update.lock().unwrap().clone();
+        assert!(matches!(state, State::Installing(_) | State::Failed(..)), "{state:?}");
     }
 
     #[gpui_kit::test]

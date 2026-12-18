@@ -32,3 +32,6 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: 
 
 [Run]
 Filename: "{app}\vocalis.exe"; Description: "Start Vocalis"; Flags: nowait postinstall skipifsilent
+; Vocalis updates itself by running this silently after quitting, so it is
+; started again from here.
+Filename: "{app}\vocalis.exe"; Flags: nowait; Check: WizardSilent
