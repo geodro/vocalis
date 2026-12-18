@@ -130,9 +130,10 @@ pub fn presets() -> Vec<Preset> {
         },
         Preset {
             name: "Noisy room",
-            description: "Fans, keyboards, traffic \u{2014} the gate does the work",
+            description: "Fans, keyboards, traffic \u{2014} suppressed while you talk, gated between words",
             settings: Settings {
                 hpf_freq: 120.0,
+                noise_on: true,
                 gate_threshold_db: -34.0,
                 gate_range_db: -70.0,
                 gate_hold_ms: 200.0,
@@ -179,6 +180,12 @@ pub fn active_preset(current: &Settings) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_noisy_room_preset_suppresses_noise() {
+        let noisy = presets().into_iter().find(|p| p.name == "Noisy room").unwrap();
+        assert!(noisy.settings.noise_on);
+    }
 
     #[test]
     fn loading_a_preset_leaves_the_session_alone() {
