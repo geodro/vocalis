@@ -137,7 +137,8 @@ No `sudo`, and it brings its own runtime.
 
 Download `Vocalis-x86_64.AppImage` from the
 [latest release](https://github.com/geodro/vocalis/releases/latest), make it
-executable and run it. It needs PipeWire on the system, like the other options.
+executable and run it. It needs PipeWire and a distribution from 2024 or newer
+(glibc 2.39: Ubuntu 24.04, Fedora 40, Debian 13).
 
 ### Linux, option B — build the Flatpak yourself
 

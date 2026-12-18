@@ -20,9 +20,10 @@ jobs:
         include:
           - { name: Windows, os: windows-latest, file: vocalis-setup.exe }
           - { name: macOS, os: macos-latest, file: Vocalis.dmg }
-          # The oldest supported runner, because the AppImage needs a glibc at
-          # least as new as the one it was built against.
-          - { name: AppImage, os: ubuntu-22.04, file: Vocalis-x86_64.AppImage }
+          # The oldest runner that works: the AppImage needs a glibc at least as
+          # new as the one it was built against, and 22.04's PipeWire headers
+          # are too old for the pipewire crate.
+          - { name: AppImage, os: ubuntu-24.04, file: Vocalis-x86_64.AppImage }
 
     steps:
       - uses: actions/checkout@v4
