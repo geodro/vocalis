@@ -78,6 +78,23 @@
   <url type="bugtracker">https://github.com/geodro/vocalis/issues</url>
 
   <releases>
+    <release version="0.2.0" date="2026-12-18">
+      <description>
+        <p>
+          Noise suppression: RNNoise removes fans, hum and keyboard clatter while you
+          talk. It is part of the Noisy room preset, and has its own switch and amount.
+        </p>
+        <p>
+          A new interface built with GPUI that follows KDE's window decorations and
+          colours. Vocalis now also runs on Windows and macOS, through a virtual cable,
+          and comes as an AppImage; those builds update themselves.
+        </p>
+        <p>
+          Hear myself no longer sounds robotic when another app, such as a game,
+          forces a small audio buffer.
+        </p>
+      </description>
+    </release>
     <release version="0.1.1" date="2026-09-01">
       <description>
         <p>
