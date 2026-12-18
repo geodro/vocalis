@@ -46,7 +46,6 @@ jobs:
           flatpak install --user -y --noninteractive flathub \
             org.gnome.Platform//${{ env.RUNTIME_VERSION }} \
             org.gnome.Sdk//${{ env.RUNTIME_VERSION }} \
-            org.freedesktop.Sdk.Extension.rust-stable//${{ env.SDK_EXT_VERSION }} \
             org.freedesktop.Sdk.Extension.llvm20//${{ env.SDK_EXT_VERSION }}
 
       - name: Check the vendored crate list matches Cargo.lock
@@ -90,7 +89,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libpipewire-0.3-dev libgtk-4-dev libadwaita-1-dev libclang-dev
+          sudo apt-get install -y libpipewire-0.3-dev libclang-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libfontconfig-dev
 
       - uses: actions/cache@v4
         with:
@@ -100,4 +99,5 @@ jobs:
             target
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
 
+      - run: rustup update stable
       - run: cargo test --locked

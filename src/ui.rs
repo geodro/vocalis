@@ -1,170 +1,244 @@
 //! The window. Every control writes straight into the atomic `Params` the audio
-//! thread reads, so moving a slider is audible on the next block.
+//! thread reads, so moving a slider is audible on the next block. Changes made
+//! elsewhere (a preset, the tray) come back the same way: `refresh` compares the
+//! sliders with `Params` and moves the ones that drifted.
 
-use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Duration;
 
-use adw::prelude::*;
-use gtk::glib;
+use gpui_kit::component::button::Button;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, IndexPath, Theme, TitleBar};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
 
-use crate::audio::Engine;
-use crate::autostart;
-use crate::config::{presets, Config, Preset};
-use crate::params::{Atomizable, Meters, Params, Settings};
-use crate::tray::Requests;
+use crate::audio::DeviceInfo;
+use crate::config::{active_preset, matches_preset, preset_over, presets, Preset, DEFAULT_PRESET};
+use crate::desktop_colors::DesktopColors;
+use crate::layout::{knobs, peak_to_fill, Knob, Row, Section, CHAIN, INPUT, MONITOR};
+use crate::params::{Atomizable, Params};
+use crate::tray::APP_ID;
+use crate::{autostart, Shared};
 
-/// Callbacks that push a `Settings` value back into the widgets after a preset load.
-type Refreshers = Vec<Box<dyn Fn(&Settings)>>;
+/// For desktops that do not report an accent colour.
+const FALLBACK_ACCENT: u32 = 0x2ea043;
+const CONTROL_WIDTH: Pixels = px(240.);
 
-fn scale_row(
-    group: &adw::PreferencesGroup,
-    title: &str,
-    min: f64,
-    max: f64,
-    step: f64,
-    unit: &str,
-    digits: usize,
-    value: f64,
-    on_change: impl Fn(f64) + 'static,
-) -> gtk::Scale {
-    let row = adw::ActionRow::builder().title(title).build();
+/// The room on the primary display, without panels and taskbars.
+fn screen_space(cx: &App) -> Option<Size<Pixels>> {
+    cx.primary_display().map(|display| display.visible_bounds().size)
+}
 
-    let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, min, max, step);
-    scale.set_width_request(240);
-    scale.set_draw_value(false);
-    scale.set_valign(gtk::Align::Center);
-    scale.set_value(value);
+/// The full chain fits at 860 tall, but a laptop or a small Windows screen has
+/// less; centred anyway, the titlebar would then sit above the top edge where
+/// the window can no longer be moved or closed.
+fn initial_size(screen: Option<Size<Pixels>>) -> Size<Pixels> {
+    // Room for a titlebar the system adds outside our content.
+    const FRAME: Pixels = px(48.);
+    let wanted = size(px(720.), px(860.));
+    let Some(screen) = screen else { return wanted };
+    size(wanted.width.min(screen.width), wanted.height.min(screen.height - FRAME))
+}
 
-    let label = gtk::Label::new(None);
-    label.set_width_chars(10);
-    label.set_xalign(1.0);
-    label.add_css_class("dim-label");
-    label.add_css_class("numeric");
+/// Brings the window up, opening it if it was closed.
+pub fn show(shared: &Rc<Shared>, cx: &mut App) {
+    if let Some(window) = cx.windows().first() {
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+        return;
+    }
 
-    let unit = unit.to_string();
-    let fmt = move |v: f64| format!("{v:.digits$} {unit}");
-    label.set_label(&fmt(value));
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::centered(None, initial_size(screen_space(cx)), cx)),
+        window_min_size: Some(size(px(520.), px(400.))),
+        // The desktop's own frame: its buttons, its corners, its theme. Where there
+        // is none to be had (GNOME), `header` draws one.
+        window_decorations: Some(WindowDecorations::Server),
+        titlebar: Some(TitlebarOptions { title: Some("Vocalis".into()), ..Default::default() }),
+        app_id: Some(APP_ID.into()),
+        ..Default::default()
+    };
+    let shared = shared.clone();
+    open_window(options, cx, move |window, cx| {
+        cx.new(|cx| VocalisView::new(shared, window, cx))
+    })
+    .detach_and_log_err(cx);
+}
 
-    scale.connect_value_changed({
-        let label = label.clone();
-        move |s| {
-            let v = s.value();
-            label.set_label(&fmt(v));
-            on_change(v);
+fn apply_theme(window: &mut Window, cx: &mut App) {
+    Theme::sync_system_appearance(Some(window), cx);
+    let desktop = cx.try_global::<DesktopColors>().copied().unwrap_or_default();
+    Theme::update(cx, |theme| {
+        let dark = theme.is_dark();
+        let colors = &mut theme.colors;
+        let accent = desktop.accent.unwrap_or(rgb(FALLBACK_ACCENT).into());
+        colors.primary = accent;
+        colors.slider_bar = accent;
+        colors.slider_thumb = white();
+        colors.switch_thumb = white();
+
+        if let Some(kde) = desktop.kde {
+            colors.background = kde.window;
+            // The toolbar continues KWin's title bar, so it fades with it.
+            colors.title_bar =
+                if window.is_window_active() { kde.titlebar } else { kde.titlebar_inactive };
+            colors.group_box = kde.view;
+            colors.popover = kde.window;
+            colors.foreground = kde.text;
+            colors.popover_foreground = kde.text;
+            colors.muted_foreground = kde.dim_text;
+            colors.border = kde.text.opacity(0.15);
+            colors.muted = kde.text.opacity(0.2);
+            colors.switch = kde.text.opacity(0.3);
+        } else if dark {
+            // The stock dark theme is near-black, which loses the cards.
+            colors.background = rgb(0x222226).into();
+            colors.title_bar = rgb(0x222226).into();
+            colors.group_box = rgb(0x343437).into();
+            colors.popover = rgb(0x36363a).into();
+            colors.border = rgb(0x464649).into();
+            colors.muted = rgb(0x505053).into();
+            colors.switch = rgb(0x5e5e62).into();
         }
     });
-
-    row.add_suffix(&scale);
-    row.add_suffix(&label);
-    group.add(&row);
-    scale
 }
 
-fn meter_row(group: &adw::PreferencesGroup, title: &str) -> gtk::LevelBar {
-    let row = adw::ActionRow::builder().title(title).build();
-    let bar = gtk::LevelBar::new();
-    bar.set_width_request(240);
-    bar.set_valign(gtk::Align::Center);
-    row.add_suffix(&bar);
-    group.add(&row);
-    bar
+/// An entry of the microphone picker; no name means "whatever the system uses".
+#[derive(Clone)]
+struct Microphone {
+    name: Option<String>,
+    label: SharedString,
 }
 
-fn gr_label(group: &adw::PreferencesGroup, title: &str) -> gtk::Label {
-    let row = adw::ActionRow::builder().title(title).build();
-    let label = gtk::Label::new(Some("0.0 dB"));
-    label.add_css_class("dim-label");
-    label.add_css_class("numeric");
-    row.add_suffix(&label);
-    group.add(&row);
-    label
+impl SelectItem for Microphone {
+    type Value = Option<String>;
+
+    fn title(&self) -> SharedString {
+        self.label.clone()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.name
+    }
 }
 
-/// dBFS peak -> 0..1 bar fill, with a -60 dB floor.
-fn peak_to_fill(peak: f32) -> f64 {
-    let db = 20.0 * (peak + 1.0e-9).log10();
-    (((db + 60.0) / 60.0) as f64).clamp(0.0, 1.0)
+fn microphones(devices: &[DeviceInfo]) -> Vec<Microphone> {
+    let default = Microphone { name: None, label: "System default".into() };
+    let found = devices
+        .iter()
+        .map(|d| Microphone { name: Some(d.name.clone()), label: d.description.clone().into() });
+    std::iter::once(default).chain(found).collect()
 }
 
-macro_rules! section {
-    ($refresh:expr, $page:expr, $params:expr, $field:ident, $title:literal) => {{
-        let group = adw::PreferencesGroup::builder().title($title).build();
-        let sw = gtk::Switch::builder()
-            .valign(gtk::Align::Center)
-            .active(<bool as Atomizable>::get(&$params.$field))
-            .build();
-        let p = $params.clone();
-        sw.connect_active_notify(move |s| <bool as Atomizable>::set(&p.$field, s.is_active()));
-        group.set_header_suffix(Some(&sw));
-        $page.add(&group);
-        $refresh.push(Box::new(move |s: &Settings| sw.set_active(s.$field)));
-        group
-    }};
+struct VocalisView {
+    shared: Rc<Shared>,
+    /// In the order `layout::knobs` yields them.
+    sliders: Vec<(&'static Knob, Entity<SliderState>)>,
+    microphone: Entity<SelectState<Vec<Microphone>>>,
+    devices: Vec<DeviceInfo>,
+    autostart: bool,
+    scroll: ScrollHandle,
+    _subscriptions: Vec<Subscription>,
 }
 
-macro_rules! knob {
-    ($refresh:expr, $group:expr, $params:expr, $field:ident, $title:literal,
-     $min:expr, $max:expr, $step:expr, $unit:literal, $digits:expr) => {{
-        let p = $params.clone();
-        let scale = scale_row(
-            &$group,
-            $title,
-            $min,
-            $max,
-            $step,
-            $unit,
-            $digits,
-            <f32 as Atomizable>::get(&$params.$field) as f64,
-            move |v| <f32 as Atomizable>::set(&p.$field, v as f32),
-        );
-        $refresh.push(Box::new(move |s: &Settings| scale.set_value(s.$field as f64)));
-    }};
-}
+impl VocalisView {
+    fn new(shared: Rc<Shared>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        apply_theme(window, cx);
+        let mut subscriptions = vec![
+            cx.observe_window_appearance(window, |_, window, cx| apply_theme(window, cx)),
+            cx.observe_window_activation(window, |_, window, cx| apply_theme(window, cx)),
+            cx.observe_global_in::<DesktopColors>(window, |_, window, cx| apply_theme(window, cx)),
+        ];
 
-pub fn build_window(
-    app: &adw::Application,
-    params: Arc<Params>,
-    meters: Arc<Meters>,
-    engine: Rc<Engine>,
-    config: Rc<RefCell<Config>>,
-    requests: Arc<Requests>,
-) -> adw::ApplicationWindow {
-    let mut refresh: Refreshers = Vec::new();
-    let page = adw::PreferencesPage::new();
+        let mut sliders = Vec::new();
+        for knob in knobs() {
+            let slider = cx.new(|_| {
+                SliderState::new()
+                    .min(knob.min)
+                    .max(knob.max)
+                    .step(knob.step)
+                    .default_value(knob_value(knob, &shared.params))
+            });
+            subscriptions.push(cx.subscribe(&slider, |view, _, event: &SliderEvent, cx| {
+                if let SliderEvent::Change(value) = event {
+                    <f32 as Atomizable>::set((knob.slot)(&view.shared.params), value.end());
+                    cx.notify();
+                }
+            }));
+            sliders.push((knob, slider));
+        }
 
-    // --- Input ---------------------------------------------------------------
-    let input = adw::PreferencesGroup::builder().title("Input").build();
-    page.add(&input);
+        let devices = shared.engine.devices();
+        let items = microphones(&devices);
+        let selected = {
+            let target = &shared.config.borrow().capture_target;
+            items.iter().position(|m| &m.name == target)
+        };
+        let microphone = cx.new(|cx| {
+            SelectState::new(items, selected.map(|row| IndexPath::default().row(row)), window, cx)
+        });
+        subscriptions.push(cx.subscribe(&microphone, |view, _, event, _| {
+            let SelectEvent::Confirm(Some(target)) = event else { return };
+            view.pick_microphone(target.clone());
+        }));
 
-    let device_row = adw::ComboRow::builder()
-        .title("Microphone")
-        .subtitle("Raw device Vocalis listens to")
-        .build();
-    let device_model = gtk::StringList::new(&[]);
-    device_row.set_model(Some(&device_model));
-    input.add(&device_row);
+        cx.spawn_in(window, async move |view, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(50)).await;
+                // Fails once the window is gone, which is when to stop.
+                if view.update_in(cx, |view, window, cx| view.refresh(window, cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
 
-    let in_meter = meter_row(&input, "Input level");
-    knob!(refresh, input, params, input_gain_db, "Input gain", -24.0, 24.0, 0.5, "dB", 1);
+        Self {
+            shared,
+            sliders,
+            microphone,
+            devices,
+            autostart: autostart::is_enabled(),
+            scroll: ScrollHandle::new(),
+            _subscriptions: subscriptions,
+        }
+    }
 
-    let startup_row = adw::SwitchRow::builder()
-        .title("Start with the system")
-        .subtitle("Runs hidden in the tray at login")
-        .active(autostart::is_enabled())
-        .build();
-    // Putting the switch back after a refusal flips `active` again, and without
-    // this guard that second notify would fire a second portal request.
-    let syncing = Rc::new(Cell::new(false));
-    startup_row.connect_active_notify(move |row| {
-        if syncing.get() {
+    fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for (knob, slider) in &self.sliders {
+            let value = knob_value(knob, &self.shared.params);
+            if slider.read(cx).value().end() != value {
+                slider.update(cx, |slider, cx| slider.set_value(value, window, cx));
+            }
+        }
+
+        let devices = self.shared.engine.devices();
+        if devices != self.devices {
+            let target = self.shared.config.borrow().capture_target.clone();
+            self.microphone.update(cx, |select, cx| {
+                select.set_items(microphones(&devices), window, cx);
+                // An unplugged microphone selects nothing and shows the placeholder.
+                select.set_selected_value(&target, window, cx);
+            });
+            self.devices = devices;
+        }
+        cx.notify();
+    }
+
+    fn pick_microphone(&self, target: Option<String>) {
+        if self.shared.config.borrow().capture_target == target {
             return;
         }
-        let wanted = row.is_active();
-        let row = row.clone();
-        let syncing = syncing.clone();
-        glib::spawn_future_local(async move {
+        self.shared.config.borrow_mut().capture_target = target.clone();
+        self.shared.engine.set_capture_target(target);
+    }
+
+    fn set_autostart(&mut self, wanted: bool, cx: &mut Context<Self>) {
+        self.autostart = wanted;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
             // Never lie about it: the switch ends up where the system really is.
             let actual = match autostart::set(wanted).await {
                 Ok(actual) => actual,
@@ -173,377 +247,395 @@ pub fn build_window(
                     autostart::is_enabled()
                 }
             };
-            if actual != wanted {
-                syncing.set(true);
-                row.set_active(actual);
-                syncing.set(false);
-            }
-        });
-    });
-    input.add(&startup_row);
-
-    // --- Monitor -------------------------------------------------------------
-    let monitor = adw::PreferencesGroup::builder()
-        .title("Monitor")
-        .description("Hear the processed signal on your speakers or headphones while you tweak")
-        .build();
-    page.add(&monitor);
-
-    let monitor_row = adw::SwitchRow::builder()
-        .title("Hear myself")
-        .active(<bool as Atomizable>::get(&params.monitor_on))
-        .build();
-    {
-        let p = params.clone();
-        let engine = engine.clone();
-        monitor_row.connect_active_notify(move |r| {
-            <bool as Atomizable>::set(&p.monitor_on, r.is_active());
-            engine.set_monitor(r.is_active());
-        });
+            let _ = view.update(cx, |view, cx| {
+                view.autostart = actual;
+                cx.notify();
+            });
+        })
+        .detach();
     }
-    monitor.add(&monitor_row);
-    {
-        let row = monitor_row.clone();
-        refresh.push(Box::new(move |s: &Settings| row.set_active(s.monitor_on)));
+
+    fn param_switch(
+        &self,
+        id: &'static str,
+        slot: fn(&Params) -> &std::sync::atomic::AtomicBool,
+        cx: &mut Context<Self>,
+    ) -> Switch {
+        Switch::new(id)
+            .accessibility_label(id)
+            .checked(<bool as Atomizable>::get(slot(&self.shared.params)))
+            .on_change(cx.listener(move |view, on: &bool, _, cx| {
+                <bool as Atomizable>::set(slot(&view.shared.params), *on);
+                cx.notify();
+            }))
     }
-    knob!(refresh, monitor, params, monitor_gain_db, "Monitor level", -40.0, 6.0, 0.5, "dB", 1);
 
-    // --- Chain ---------------------------------------------------------------
-    let hpf = section!(refresh, page, params, hpf_on, "High-pass filter");
-    knob!(refresh, hpf, params, hpf_freq, "Cutoff", 20.0, 300.0, 1.0, "Hz", 0);
+    fn header(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let current = active_preset(&self.shared.params.snapshot()).unwrap_or("Custom");
+        let shared = self.shared.clone();
+        let presets = Button::new("presets")
+            .label(current)
+            .dropdown_caret(true)
+            .tooltip("Presets")
+            .dropdown_menu(move |menu, _, _| preset_menu(menu, &shared));
+        let processing = h_flex()
+            .gap_2()
+            .child(div().text_sm().child("Processing"))
+            .child(self.param_switch("Processing", |p| &p.enabled, cx));
 
-    let gate = section!(refresh, page, params, gate_on, "Noise gate");
-    knob!(refresh, gate, params, gate_threshold_db, "Threshold", -80.0, 0.0, 0.5, "dB", 1);
-    knob!(refresh, gate, params, gate_range_db, "Range", -90.0, 0.0, 1.0, "dB", 0);
-    knob!(refresh, gate, params, gate_attack_ms, "Attack", 0.1, 50.0, 0.1, "ms", 1);
-    knob!(refresh, gate, params, gate_hold_ms, "Hold", 0.0, 500.0, 5.0, "ms", 0);
-    knob!(refresh, gate, params, gate_release_ms, "Release", 5.0, 1000.0, 5.0, "ms", 0);
-    let gate_gr = gr_label(&gate, "Gain reduction");
-
-    let comp = section!(refresh, page, params, comp_on, "Compressor");
-    knob!(refresh, comp, params, comp_threshold_db, "Threshold", -60.0, 0.0, 0.5, "dB", 1);
-    knob!(refresh, comp, params, comp_ratio, "Ratio", 1.0, 20.0, 0.1, ": 1", 1);
-    knob!(refresh, comp, params, comp_knee_db, "Knee", 0.0, 24.0, 0.5, "dB", 1);
-    knob!(refresh, comp, params, comp_attack_ms, "Attack", 0.5, 100.0, 0.5, "ms", 1);
-    knob!(refresh, comp, params, comp_release_ms, "Release", 10.0, 1000.0, 5.0, "ms", 0);
-    knob!(refresh, comp, params, comp_makeup_db, "Make-up gain", 0.0, 24.0, 0.5, "dB", 1);
-    let comp_gr = gr_label(&comp, "Gain reduction");
-
-    let deess = section!(refresh, page, params, deess_on, "De-esser");
-    knob!(refresh, deess, params, deess_freq, "Frequency", 2000.0, 12000.0, 100.0, "Hz", 0);
-    knob!(refresh, deess, params, deess_threshold_db, "Threshold", -60.0, 0.0, 0.5, "dB", 1);
-    knob!(refresh, deess, params, deess_amount, "Max reduction", 0.0, 24.0, 0.5, "dB", 1);
-    let deess_gr = gr_label(&deess, "Gain reduction");
-
-    let eq = section!(refresh, page, params, eq_on, "Equaliser");
-    knob!(refresh, eq, params, eq_low_freq, "Low shelf frequency", 40.0, 500.0, 5.0, "Hz", 0);
-    knob!(refresh, eq, params, eq_low_gain_db, "Low shelf gain", -18.0, 18.0, 0.5, "dB", 1);
-    knob!(refresh, eq, params, eq_mid_freq, "Mid frequency", 200.0, 8000.0, 50.0, "Hz", 0);
-    knob!(refresh, eq, params, eq_mid_gain_db, "Mid gain", -18.0, 18.0, 0.5, "dB", 1);
-    knob!(refresh, eq, params, eq_mid_q, "Mid width (Q)", 0.2, 8.0, 0.1, "", 2);
-    knob!(refresh, eq, params, eq_high_freq, "High shelf frequency", 2000.0, 16000.0, 100.0, "Hz", 0);
-    knob!(refresh, eq, params, eq_high_gain_db, "High shelf gain", -18.0, 18.0, 0.5, "dB", 1);
-
-    let limit = section!(refresh, page, params, limit_on, "Limiter");
-    knob!(refresh, limit, params, limit_ceiling_db, "Ceiling", -24.0, 0.0, 0.1, "dB", 1);
-
-    let output = adw::PreferencesGroup::builder().title("Output").build();
-    page.add(&output);
-    knob!(refresh, output, params, output_gain_db, "Output gain", -24.0, 24.0, 0.5, "dB", 1);
-    let out_meter = meter_row(&output, "Output level");
-
-    let refresh = Rc::new(refresh);
-
-    // --- Header --------------------------------------------------------------
-    let header = adw::HeaderBar::new();
-    header.set_title_widget(Some(&adw::WindowTitle::new("Vocalis", SUBTITLE)));
-
-    let preset_button = gtk::MenuButton::builder()
-        .label(DEFAULT_PRESET)
-        .tooltip_text("Presets")
-        .build();
-    preset_button.set_popover(Some(&preset_popover(&params, &refresh)));
-    header.pack_start(&preset_button);
-
-    let bypass = gtk::Switch::builder()
-        .valign(gtk::Align::Center)
-        .tooltip_text("Processing on/off")
-        .active(<bool as Atomizable>::get(&params.enabled))
-        .build();
-    {
-        let p = params.clone();
-        bypass.connect_active_notify(move |s| <bool as Atomizable>::set(&p.enabled, s.is_active()));
-    }
-    header.pack_end(&bypass);
-
-    let toolbar = adw::ToolbarView::new();
-    toolbar.add_top_bar(&header);
-    toolbar.set_content(Some(&page));
-
-    let window = adw::ApplicationWindow::builder()
-        .application(app)
-        .title("Vocalis")
-        .default_width(720)
-        .default_height(860)
-        .content(&toolbar)
-        .build();
-    // Closing the window leaves the microphone processing running; the tray icon
-    // is how you get it back or shut it down.
-    window.set_hide_on_close(true);
-
-    // --- Live meters ---------------------------------------------------------
-    glib::timeout_add_local(Duration::from_millis(50), {
-        let meters = meters.clone();
-        let params = params.clone();
-        let window = window.clone();
-        let config = config.clone();
-        let requests = requests.clone();
-        let bypass = bypass.clone();
-        let monitor_row = monitor_row.clone();
-        let preset_button = preset_button.clone();
-        let last_snapshot: RefCell<Option<Settings>> = RefCell::new(None);
-        move || {
-            // Meters only matter while somebody is looking at them.
-            if window.is_visible() {
-                in_meter.set_value(peak_to_fill(meters.in_peak()));
-                out_meter.set_value(peak_to_fill(meters.out_peak()));
-                gate_gr.set_label(&format!("{:.1} dB", meters.gate_gr_db()));
-                comp_gr.set_label(&format!("{:.1} dB", meters.comp_gr_db()));
-                deess_gr.set_label(&format!("{:.1} dB", meters.deess_gr_db()));
-            }
-            // Matching against every preset is only worth doing when a knob
-            // actually moved, not twenty times a second.
-            if window.is_visible() {
-                let current = params.snapshot();
-                if last_snapshot.borrow().as_ref() != Some(&current) {
-                    preset_button.set_label(active_preset(&current).unwrap_or("Custom"));
-                    *last_snapshot.borrow_mut() = Some(current);
-                }
-            }
-
-            // The tray writes straight into `params`, so mirror it back here.
-            let enabled = <bool as Atomizable>::get(&params.enabled);
-            if bypass.is_active() != enabled {
-                bypass.set_active(enabled);
-            }
-            let monitor_on = <bool as Atomizable>::get(&params.monitor_on);
-            if monitor_row.is_active() != monitor_on {
-                monitor_row.set_active(monitor_on);
-            }
-
-            if requests.take_show() {
-                window.present();
-            }
-            if requests.take_quit() {
-                config.borrow_mut().settings = params.snapshot();
-                config.borrow().save();
-                if let Some(app) = window.application() {
-                    app.quit();
-                }
-            }
-            glib::ControlFlow::Continue
+        if matches!(window.window_decorations(), Decorations::Client { .. }) {
+            let title = div().font_weight(FontWeight::BOLD).child("Vocalis");
+            return TitleBar::new()
+                .h(px(48.))
+                .child(presets)
+                .child(title)
+                .child(processing.pr_3())
+                .into_any_element();
         }
-    });
-
-    // --- Device picker -------------------------------------------------------
-    let known_devices: Rc<RefCell<Vec<crate::audio::DeviceInfo>>> = Rc::new(RefCell::new(Vec::new()));
-    {
-        let engine = engine.clone();
-        let config = config.clone();
-        let known_devices = known_devices.clone();
-        let device_row = device_row.clone();
-        device_row.connect_selected_notify(move |row| {
-            // Index 0 is "System default", which means "no explicit target".
-            let target = match row.selected() as usize {
-                0 => None,
-                idx => known_devices.borrow().get(idx - 1).map(|d| d.name.clone()),
-            };
-            if config.borrow().capture_target == target {
-                return;
-            }
-            config.borrow_mut().capture_target = target.clone();
-            engine.set_capture_target(target);
-        });
+        h_flex()
+            .flex_shrink_0()
+            .justify_between()
+            .px_4()
+            .py_2()
+            .bg(cx.theme().title_bar)
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(presets)
+            .child(processing)
+            .into_any_element()
     }
 
-    glib::timeout_add_local(Duration::from_millis(1000), {
-        let engine = engine.clone();
-        let config = config.clone();
-        let known_devices = known_devices.clone();
-        let device_row = device_row.clone();
-        move || {
-            let fresh = engine.devices();
-            if fresh != *known_devices.borrow() {
-                let selected = config.borrow().capture_target.clone();
-                device_model.splice(0, device_model.n_items(), &[]);
-                device_model.append("System default");
-                for dev in &fresh {
-                    device_model.append(&dev.description);
-                }
-                *known_devices.borrow_mut() = fresh.clone();
-                let index = selected
-                    .and_then(|name| fresh.iter().position(|d| d.name == name))
-                    .map_or(0, |pos| pos + 1);
-                device_row.set_selected(index as u32);
-            }
-            glib::ControlFlow::Continue
-        }
-    });
+    fn section(
+        &self,
+        section: &'static Section,
+        description: Option<&'static str>,
+        extra_rows: Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let switch = section.switch.map(|slot| self.param_switch(section.title, slot, cx));
+        let mut rows = extra_rows;
+        rows.extend(section.rows.iter().map(|r| self.row(r, cx)));
 
-    // --- Persist on close ----------------------------------------------------
-    window.connect_close_request({
-        let params = params.clone();
-        let config = config.clone();
-        move |_| {
-            config.borrow_mut().settings = params.snapshot();
-            config.borrow().save();
-            glib::Propagation::Proceed
-        }
-    });
+        let border = cx.theme().border;
+        let card = v_flex()
+            .rounded_xl()
+            .border_1()
+            .border_color(border)
+            .bg(cx.theme().group_box)
+            .children(rows.into_iter().enumerate().map(|(index, content)| {
+                div().when(index > 0, |row| row.border_t_1().border_color(border)).child(content)
+            }));
 
-    window
-}
-
-const SUBTITLE: &str = "Broadcast voice chain for PipeWire";
-
-/// The preset a fresh install starts from.
-pub const DEFAULT_PRESET: &str = "Broadcast";
-
-/// A preset describes the voice, not the rig. Monitoring, the master switch and
-/// the input/output gains belong to your setup -- how far away the microphone
-/// sits, how hot the interface runs -- so loading a preset must not reset them,
-/// and touching them must not make the preset read as "Custom". Both rules come
-/// from this one function.
-fn preset_over(current: &Settings, preset: &Settings) -> Settings {
-    Settings {
-        enabled: current.enabled,
-        monitor_on: current.monitor_on,
-        monitor_gain_db: current.monitor_gain_db,
-        input_gain_db: current.input_gain_db,
-        output_gain_db: current.output_gain_db,
-        ..preset.clone()
-    }
-}
-
-fn matches_preset(current: &Settings, preset: &Settings) -> bool {
-    &preset_over(current, preset) == current
-}
-
-fn active_preset(current: &Settings) -> Option<&'static str> {
-    presets()
-        .into_iter()
-        .find(|preset| matches_preset(current, &preset.settings))
-        .map(|preset| preset.name)
-}
-
-fn preset_row(preset: &Preset, active: bool) -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-
-    let check = gtk::Image::from_icon_name("object-select-symbolic");
-    check.set_opacity(if active { 1.0 } else { 0.0 });
-    check.set_valign(gtk::Align::Center);
-    row.append(&check);
-
-    let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    text.set_hexpand(true);
-
-    let title = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let name = gtk::Label::new(Some(preset.name));
-    name.set_xalign(0.0);
-    title.append(&name);
-    if preset.name == DEFAULT_PRESET {
-        let badge = gtk::Label::new(Some("Default"));
-        badge.add_css_class("dim-label");
-        badge.add_css_class("caption");
-        badge.set_valign(gtk::Align::Baseline);
-        title.append(&badge);
-    }
-    text.append(&title);
-
-    let description = gtk::Label::new(Some(preset.description));
-    description.set_xalign(0.0);
-    description.set_wrap(true);
-    description.set_max_width_chars(34);
-    description.add_css_class("dim-label");
-    description.add_css_class("caption");
-    text.append(&description);
-
-    row.append(&text);
-    row
-}
-
-fn preset_popover(params: &Arc<Params>, refresh: &Rc<Refreshers>) -> gtk::Popover {
-    let list = gtk::ListBox::new();
-    list.add_css_class("navigation-sidebar");
-    list.set_selection_mode(gtk::SelectionMode::None);
-
-    let popover = gtk::Popover::new();
-    popover.set_child(Some(&list));
-
-    for preset in presets() {
-        let button = gtk::Button::builder().has_frame(false).build();
-        button.set_child(Some(&preset_row(&preset, false)));
-
-        let params = params.clone();
-        let refresh = refresh.clone();
-        let popover_ref = popover.clone();
-        button.connect_clicked(move |_| {
-            let applied = preset_over(&params.snapshot(), &preset.settings);
-            params.apply(&applied);
-            for update in refresh.iter() {
-                update(&applied);
-            }
-            popover_ref.popdown();
-        });
-        list.append(&button);
+        v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .child(div().font_weight(FontWeight::BOLD).child(section.title))
+                    .children(switch),
+            )
+            .children(description.map(|text| {
+                div().text_sm().text_color(cx.theme().muted_foreground).child(text)
+            }))
+            .child(card)
     }
 
-    // The tick has to be recomputed every time: knobs move between openings.
-    popover.connect_visible_notify({
-        let params = params.clone();
-        move |popover| {
-            if !popover.is_visible() {
-                return;
+    fn row(&self, row: &'static Row, cx: &mut Context<Self>) -> AnyElement {
+        match row {
+            Row::Knob(knob) => self.knob_row(knob, cx),
+            Row::Level(title, peak) => {
+                let fill = peak_to_fill(peak(&self.shared.meters));
+                let bar = div()
+                    .w(CONTROL_WIDTH)
+                    .h_2()
+                    .rounded_full()
+                    .overflow_hidden()
+                    .bg(cx.theme().muted)
+                    .child(div().h_full().w(relative(fill)).rounded_full().bg(cx.theme().primary));
+                labelled(title, None, bar, cx)
             }
-            let current = params.snapshot();
-            for (index, preset) in presets().iter().enumerate() {
-                let Some(row) = list.row_at_index(index as i32) else { continue };
-                let Some(button) = row.child().and_downcast::<gtk::Button>() else { continue };
-                let active = matches_preset(&current, &preset.settings);
-                button.set_child(Some(&preset_row(preset, active)));
+            Row::GainReduction(reduction) => {
+                let text = format!("{:.1} dB", reduction(&self.shared.meters));
+                labelled("Gain reduction", None, value_label(text, cx), cx)
             }
         }
-    });
+    }
 
-    popover
+    fn knob_row(&self, knob: &'static Knob, cx: &App) -> AnyElement {
+        let (_, slider) = self
+            .sliders
+            .iter()
+            .find(|(candidate, _)| std::ptr::eq(*candidate, knob))
+            .expect("every knob in the layout gets a slider");
+        let control = h_flex()
+            .gap_2()
+            .child(div().w(CONTROL_WIDTH).child(Slider::new(slider).accessibility_label(knob.title)))
+            .child(value_label(knob.format(knob_value(knob, &self.shared.params)), cx));
+        labelled(knob.title, None, control, cx)
+    }
+
+    /// Tells the user which microphone to pick elsewhere, or what is still missing.
+    fn published_row(&self, cx: &App) -> AnyElement {
+        let row = match self.shared.engine.published_as() {
+            Some(name) => {
+                let name = div().text_color(cx.theme().muted_foreground).child(name);
+                labelled("In your other apps, pick", None, name, cx)
+            }
+            #[cfg(not(target_os = "linux"))]
+            None => missing_cable_row(cx),
+            // Linux publishes the microphone itself, so nothing can be missing.
+            #[cfg(target_os = "linux")]
+            None => return div().into_any_element(),
+        };
+        div()
+            .rounded_xl()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().group_box)
+            .child(row)
+            .into_any_element()
+    }
+
+    fn input_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let picker = div().w(px(300.)).child(
+            Select::new(&self.microphone)
+                .accessibility_label("Microphone")
+                .placeholder("Not connected"),
+        );
+        let startup = Switch::new("autostart")
+            .accessibility_label("Start with the system")
+            .checked(self.autostart)
+            .on_change(cx.listener(|view, on: &bool, _, cx| view.set_autostart(*on, cx)));
+        vec![
+            labelled("Microphone", Some("Raw device Vocalis listens to"), picker, cx),
+            labelled("Start with the system", Some("Runs hidden in the tray at login"), startup, cx),
+        ]
+    }
+}
+
+impl Render for VocalisView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let input_rows = self.input_rows(cx);
+        let hear_myself = self.param_switch("Hear myself", |p| &p.monitor_on, cx);
+        let hear_myself = labelled("Hear myself", None, hear_myself, cx);
+
+        let mut sections = vec![
+            self.section(&INPUT, None, input_rows, cx).into_any_element(),
+            self.section(
+                &MONITOR,
+                Some("Hear the processed signal on your speakers or headphones while you tweak"),
+                vec![hear_myself],
+                cx,
+            )
+            .into_any_element(),
+        ];
+        for section in CHAIN {
+            sections.push(self.section(section, None, Vec::new(), cx).into_any_element());
+        }
+        sections.insert(0, self.published_row(cx));
+
+        v_flex()
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(self.header(window, cx))
+            .child(
+                div()
+                    .id("sections")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(v_flex().w_full().max_w(px(640.)).mx_auto().p_6().gap_6().children(sections)),
+            )
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn missing_cable_row(cx: &App) -> AnyElement {
+    use crate::audio::CABLE;
+    let button = Button::new("get-cable")
+        .label(format!("Get {}", CABLE.product))
+        .on_click(|_, _, cx| cx.open_url(CABLE.url));
+    labelled(
+        "Other apps cannot hear Vocalis yet",
+        Some("Install this free virtual cable once; Vocalis finds it by itself"),
+        button,
+        cx,
+    )
+}
+
+fn knob_value(knob: &Knob, params: &Params) -> f32 {
+    <f32 as Atomizable>::get((knob.slot)(params))
+}
+
+fn value_label(text: String, cx: &App) -> Div {
+    h_flex()
+        .w(px(72.))
+        .justify_end()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(text)
+}
+
+fn labelled(
+    title: &'static str,
+    subtitle: Option<&'static str>,
+    control: impl IntoElement,
+    cx: &App,
+) -> AnyElement {
+    h_flex()
+        .min_h(px(52.))
+        .px_4()
+        .py_2()
+        .gap_4()
+        .justify_between()
+        .child(v_flex().child(title).children(subtitle.map(|text| {
+            div().text_xs().text_color(cx.theme().muted_foreground).child(text)
+        })))
+        .child(control)
+        .into_any_element()
+}
+
+fn preset_menu(menu: PopupMenu, shared: &Rc<Shared>) -> PopupMenu {
+    let current = shared.params.snapshot();
+    presets().into_iter().fold(menu.min_w(px(300.)), |menu, preset| {
+        let Preset { name, description, settings } = preset;
+        let active = matches_preset(&current, &settings);
+        let shared = shared.clone();
+        let item = PopupMenuItem::element(move |_, cx| {
+            let muted = cx.theme().muted_foreground;
+            v_flex()
+                .py_1()
+                .child(h_flex().gap_2().child(name).when(name == DEFAULT_PRESET, |row| {
+                    row.child(div().text_xs().text_color(muted).child("Default"))
+                }))
+                .child(div().text_xs().text_color(muted).child(description))
+        })
+        .checked(active)
+        .on_click(move |_, _, _| {
+            shared.params.apply(&preset_over(&shared.params.snapshot(), &settings));
+        });
+        menu.item(item)
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::config::presets;
-
     #[test]
-    fn loading_a_preset_leaves_the_session_alone() {
-        let listening = Settings {
-            monitor_on: true,
-            monitor_gain_db: -3.0,
-            enabled: true,
-            input_gain_db: 8.0,
-            output_gain_db: -2.5,
-            ..Settings::default()
-        };
-        for preset in presets() {
-            let name = preset.name;
-            let preset = preset.settings;
-            let applied = preset_over(&listening, &preset);
-            assert!(applied.monitor_on, "{name} switched monitoring off");
-            assert_eq!(applied.monitor_gain_db, -3.0, "{name} moved the monitor level");
-            assert!(applied.enabled, "{name} bypassed processing");
-            assert_eq!(applied.input_gain_db, 8.0, "{name} reset the input gain");
-            assert_eq!(applied.output_gain_db, -2.5, "{name} reset the output gain");
-            assert_eq!(applied.comp_ratio, preset.comp_ratio, "{name} did not load");
-            assert!(matches_preset(&applied, &preset), "{name} reads as Custom right after loading");
-        }
+    fn the_window_fits_a_small_screen_with_its_titlebar() {
+        // 1811x1019 at 125%, less the taskbar: the Windows test machine.
+        let small = super::initial_size(Some(size(px(1449.), px(777.))));
+        assert!(small.height + px(48.) <= px(777.), "{small:?}");
+        let large = super::initial_size(Some(size(px(2560.), px(1400.))));
+        assert_eq!(large, size(px(720.), px(860.)));
+    }
+
+    use std::cell::RefCell;
+    use std::sync::Arc;
+
+    // `super::*` brings in gpui's `test`, which expands to a bare `#[test]`.
+    use core::prelude::v1::test;
+    use gpui_kit::test::TestWindowExt;
+
+    use super::*;
+    use crate::audio::Engine;
+    use crate::config::Config;
+    use crate::params::{Meters, Settings};
+
+    fn device(name: &str) -> DeviceInfo {
+        DeviceInfo { name: name.into(), description: format!("{name} microphone") }
+    }
+
+    fn open(config: Config, cx: &mut TestAppContext) -> (Rc<Shared>, Entity<VocalisView>, AnyWindowHandle) {
+        let shared = Rc::new(Shared {
+            params: Arc::new(Params::new(&config.settings)),
+            meters: Arc::new(Meters::default()),
+            engine: Engine::disconnected(vec![device("a"), device("b")]),
+            config: RefCell::new(config),
+        });
+        cx.update(gpui_kit::init);
+        let opened = cx.update(|cx| {
+            let shared = shared.clone();
+            open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| VocalisView::new(shared, window, cx))
+            })
+        });
+        cx.run_until_parked();
+        let (window, view) = cx.foreground_executor().block_test(opened).unwrap();
+        (shared, view, window)
+    }
+
+    #[gpui_kit::test]
+    fn a_switch_turns_its_stage_off(cx: &mut TestAppContext) {
+        let (shared, _, window) = open(Config::default(), cx);
+        window
+            .update(cx, |_, window, cx| {
+                window.render_frame(cx);
+                window.click("High-pass filter", cx);
+            })
+            .unwrap();
+        let expected = Settings { hpf_on: false, ..Settings::default() };
+        assert_eq!(shared.params.snapshot(), expected);
+    }
+
+    #[gpui_kit::test]
+    fn the_preset_menu_loads_what_you_click(cx: &mut TestAppContext) {
+        let (shared, _, window) = open(Config::default(), cx);
+        let mut window = VisualTestContext::from_window(window, cx);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("presets", cx);
+        });
+        window.run_until_parked();
+        // First entry of the menu: "Flat".
+        window.simulate_keystrokes("down enter");
+        window.run_until_parked();
+        assert_eq!(active_preset(&shared.params.snapshot()), Some("Flat"));
+    }
+
+    #[gpui_kit::test]
+    fn loading_a_preset_moves_the_sliders(cx: &mut TestAppContext) {
+        let (shared, view, window) = open(Config::default(), cx);
+        let podcast = presets().into_iter().find(|p| p.name == "Podcast (warm)").unwrap();
+        shared.params.apply(&podcast.settings);
+        window
+            .update(cx, |_, window, cx| view.update(cx, |view, cx| view.refresh(window, cx)))
+            .unwrap();
+        view.read_with(cx, |view, cx| {
+            for (knob, slider) in &view.sliders {
+                assert_eq!(slider.read(cx).value().end(), knob_value(knob, &shared.params), "{}", knob.title);
+            }
+        });
+        assert_eq!(shared.params.snapshot(), podcast.settings, "syncing must not write back");
+    }
+
+    #[gpui_kit::test]
+    fn moving_a_slider_reaches_the_audio_thread(cx: &mut TestAppContext) {
+        let (shared, view, _) = open(Config::default(), cx);
+        let slider = view.read_with(cx, |view, _| {
+            view.sliders.iter().find(|(knob, _)| knob.title == "Cutoff").unwrap().1.clone()
+        });
+        slider.update(cx, |_, cx| cx.emit(SliderEvent::Change(120.0.into())));
+        cx.run_until_parked();
+        assert_eq!(shared.params.snapshot().hpf_freq, 120.0);
+    }
+
+    #[gpui_kit::test]
+    fn picking_a_microphone_is_remembered(cx: &mut TestAppContext) {
+        let (shared, view, _) = open(Config::default(), cx);
+        let picker = view.read_with(cx, |view, _| view.microphone.clone());
+        picker.update(cx, |_, cx| cx.emit(SelectEvent::Confirm(Some(Some("b".to_string())))));
+        cx.run_until_parked();
+        assert_eq!(shared.config.borrow().capture_target.as_deref(), Some("b"));
+    }
+
+    #[gpui_kit::test]
+    fn an_unplugged_microphone_is_not_forgotten(cx: &mut TestAppContext) {
+        let config = Config { capture_target: Some("gone".into()), ..Config::default() };
+        let (shared, view, _) = open(config, cx);
+        let picker = view.read_with(cx, |view, _| view.microphone.clone());
+        assert!(picker.read_with(cx, |picker, _| picker.selected_value().is_none()));
+        assert_eq!(shared.config.borrow().capture_target.as_deref(), Some("gone"));
     }
 }

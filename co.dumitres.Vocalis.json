@@ -4,7 +4,6 @@
     "runtime-version": "50",
     "sdk": "org.gnome.Sdk",
     "sdk-extensions": [
-        "org.freedesktop.Sdk.Extension.rust-stable",
         "org.freedesktop.Sdk.Extension.llvm20"
     ],
     "command": "vocalis",
@@ -17,7 +16,7 @@
         "--talk-name=org.kde.StatusNotifierWatcher"
     ],
     "build-options": {
-        "append-path": "/usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm20/bin",
+        "append-path": "/app/rust/bin:/usr/lib/sdk/llvm20/bin",
         "env": {
             "CARGO_HOME": "/run/build/vocalis/cargo",
             "CARGO_NET_OFFLINE": "true",
@@ -34,6 +33,28 @@
         "*.la"
     ],
     "modules": [
+        {
+            "name": "rust-toolchain",
+            "x-why": "GPUI 0.3 needs a newer Rust than the 1.98 in the rust-stable extension. Drop this module once the extension catches up.",
+            "buildsystem": "simple",
+            "build-options": {
+                "strip": false,
+                "no-debuginfo": true
+            },
+            "cleanup": [
+                "*"
+            ],
+            "build-commands": [
+                "./install.sh --prefix=/app/rust --components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu --disable-ldconfig"
+            ],
+            "sources": [
+                {
+                    "type": "archive",
+                    "url": "https://static.rust-lang.org/dist/rust-1.100.1-x86_64-unknown-linux-gnu.tar.xz",
+                    "sha256": "cf0d1dc00dbccc0bc63ec0bdb3da8bafe3e969cb3fbfa36dc5e6205467a50fea"
+                }
+            ]
+        },
         {
             "name": "vocalis",
             "buildsystem": "simple",

@@ -14,12 +14,30 @@ pub struct Config {
     pub capture_target: Option<String>,
 }
 
-fn config_path() -> PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
+/// Our own directory: settings, plus the files that keep us a single instance.
+pub fn dir() -> PathBuf {
+    base_dir().unwrap_or_else(|| PathBuf::from(".")).join("vocalis")
+}
+
+#[cfg(target_os = "windows")]
+fn base_dir() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(PathBuf::from)
+}
+
+#[cfg(target_os = "macos")]
+fn base_dir() -> Option<PathBuf> {
+    std::env::home_dir().map(|home| home.join("Library/Application Support"))
+}
+
+#[cfg(target_os = "linux")]
+fn base_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("vocalis").join("config.json")
+}
+
+fn config_path() -> PathBuf {
+    dir().join("config.json")
 }
 
 impl Config {
@@ -126,4 +144,63 @@ pub fn presets() -> Vec<Preset> {
             },
         },
     ]
+}
+
+/// The preset a fresh install starts from.
+pub const DEFAULT_PRESET: &str = "Broadcast";
+
+/// A preset describes the voice, not the rig. Monitoring, the master switch and
+/// the input/output gains belong to your setup -- how far away the microphone
+/// sits, how hot the interface runs -- so loading a preset must not reset them,
+/// and touching them must not make the preset read as "Custom". Both rules come
+/// from this one function.
+pub fn preset_over(current: &Settings, preset: &Settings) -> Settings {
+    Settings {
+        enabled: current.enabled,
+        monitor_on: current.monitor_on,
+        monitor_gain_db: current.monitor_gain_db,
+        input_gain_db: current.input_gain_db,
+        output_gain_db: current.output_gain_db,
+        ..preset.clone()
+    }
+}
+
+pub fn matches_preset(current: &Settings, preset: &Settings) -> bool {
+    &preset_over(current, preset) == current
+}
+
+pub fn active_preset(current: &Settings) -> Option<&'static str> {
+    presets()
+        .into_iter()
+        .find(|preset| matches_preset(current, &preset.settings))
+        .map(|preset| preset.name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loading_a_preset_leaves_the_session_alone() {
+        let listening = Settings {
+            monitor_on: true,
+            monitor_gain_db: -3.0,
+            enabled: true,
+            input_gain_db: 8.0,
+            output_gain_db: -2.5,
+            ..Settings::default()
+        };
+        for preset in presets() {
+            let name = preset.name;
+            let preset = preset.settings;
+            let applied = preset_over(&listening, &preset);
+            assert!(applied.monitor_on, "{name} switched monitoring off");
+            assert_eq!(applied.monitor_gain_db, -3.0, "{name} moved the monitor level");
+            assert!(applied.enabled, "{name} bypassed processing");
+            assert_eq!(applied.input_gain_db, 8.0, "{name} reset the input gain");
+            assert_eq!(applied.output_gain_db, -2.5, "{name} reset the output gain");
+            assert_eq!(applied.comp_ratio, preset.comp_ratio, "{name} did not load");
+            assert!(matches_preset(&applied, &preset), "{name} reads as Custom right after loading");
+        }
+    }
 }
