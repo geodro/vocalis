@@ -27,6 +27,22 @@ use crate::{autostart, Shared};
 const FALLBACK_ACCENT: u32 = 0x2ea043;
 const CONTROL_WIDTH: Pixels = px(240.);
 
+/// The room on the primary display, without panels and taskbars.
+fn screen_space(cx: &App) -> Option<Size<Pixels>> {
+    cx.primary_display().map(|display| display.visible_bounds().size)
+}
+
+/// The full chain fits at 860 tall, but a laptop or a small Windows screen has
+/// less; centred anyway, the titlebar would then sit above the top edge where
+/// the window can no longer be moved or closed.
+fn initial_size(screen: Option<Size<Pixels>>) -> Size<Pixels> {
+    // Room for a titlebar the system adds outside our content.
+    const FRAME: Pixels = px(48.);
+    let wanted = size(px(720.), px(860.));
+    let Some(screen) = screen else { return wanted };
+    size(wanted.width.min(screen.width), wanted.height.min(screen.height - FRAME))
+}
+
 /// Brings the window up, opening it if it was closed.
 pub fn show(shared: &Rc<Shared>, cx: &mut App) {
     if let Some(window) = cx.windows().first() {
@@ -35,7 +51,7 @@ pub fn show(shared: &Rc<Shared>, cx: &mut App) {
     }
 
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(None, size(px(720.), px(860.)), cx)),
+        window_bounds: Some(WindowBounds::centered(None, initial_size(screen_space(cx)), cx)),
         window_min_size: Some(size(px(520.), px(400.))),
         // The desktop's own frame: its buttons, its corners, its theme. Where there
         // is none to be had (GNOME), `header` draws one.
@@ -506,6 +522,15 @@ fn preset_menu(menu: PopupMenu, shared: &Rc<Shared>) -> PopupMenu {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_window_fits_a_small_screen_with_its_titlebar() {
+        // 1811x1019 at 125%, less the taskbar: the Windows test machine.
+        let small = super::initial_size(Some(size(px(1449.), px(777.))));
+        assert!(small.height + px(48.) <= px(777.), "{small:?}");
+        let large = super::initial_size(Some(size(px(2560.), px(1400.))));
+        assert_eq!(large, size(px(720.), px(860.)));
+    }
+
     use std::cell::RefCell;
     use std::sync::Arc;
 
