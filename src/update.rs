@@ -47,14 +47,13 @@ pub type Shared = Arc<Mutex<State>>;
 
 /// The release file this copy of Vocalis was installed from, if it updates itself.
 fn asset_name() -> Option<&'static str> {
-    if cfg!(target_os = "windows") {
-        Some("vocalis-setup.exe")
-    } else if cfg!(target_os = "macos") {
-        Some("Vocalis.dmg")
-    } else {
-        // Flatpak, distro packages and `cargo build` all have their own way.
-        crate::appimage::running().map(|_| "Vocalis-x86_64.AppImage")
-    }
+    #[cfg(target_os = "windows")]
+    return Some("vocalis-setup.exe");
+    #[cfg(target_os = "macos")]
+    return Some("Vocalis.dmg");
+    // Flatpak, distro packages and `cargo build` all have their own way.
+    #[cfg(target_os = "linux")]
+    return crate::appimage::running().map(|_| "Vocalis-x86_64.AppImage");
 }
 
 /// Checks now and then once a day, for as long as the app runs.
