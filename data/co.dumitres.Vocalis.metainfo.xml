@@ -16,6 +16,7 @@
     <p>The signal chain, in order:</p>
     <ul>
       <li>High-pass filter to remove rumble and handling noise</li>
+      <li>Noise suppression (RNNoise) for fans, hum and room noise</li>
       <li>Noise gate with threshold, range, attack, hold and release</li>
       <li>Compressor with soft knee, ratio, attack, release and make-up gain</li>
       <li>De-esser that tames sibilance without dulling the voice</li>
@@ -51,6 +52,7 @@
     <keyword>equalizer</keyword>
     <keyword>compressor</keyword>
     <keyword>noise gate</keyword>
+    <keyword>noise suppression</keyword>
     <keyword>de-esser</keyword>
     <keyword>PipeWire</keyword>
   </keywords>

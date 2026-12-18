@@ -71,6 +71,11 @@ pub static CHAIN: &[Section] = &[
         rows: &[knob!(hpf_freq, "Cutoff", 20.0..300.0, 1.0, "Hz", 0)],
     },
     Section {
+        title: "Noise suppression",
+        switch: Some(|p| &p.noise_on),
+        rows: &[knob!(noise_amount, "Amount", 0.0..100.0, 1.0, "%", 0)],
+    },
+    Section {
         title: "Noise gate",
         switch: Some(|p| &p.gate_on),
         rows: &[

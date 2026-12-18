@@ -2,6 +2,7 @@
 //! de-esser, EQ and limiter only ever change together, and reading them in signal
 //! order beats hopping across six modules.
 
+use crate::denoise::Denoiser;
 use crate::params::{Meters, Settings};
 
 const EPS: f32 = 1.0e-9;
@@ -209,6 +210,8 @@ pub struct Chain {
 
     limit_env: f32,
     limit_gain: f32,
+
+    denoiser: Denoiser,
 }
 
 impl Chain {
@@ -231,6 +234,7 @@ impl Chain {
             deess_gain_db: 0.0,
             limit_env: 0.0,
             limit_gain: 1.0,
+            denoiser: Denoiser::new(rate),
         }
     }
 
@@ -241,6 +245,7 @@ impl Chain {
         }
         self.rate = rate;
         self.cached = None;
+        self.denoiser = Denoiser::new(rate);
         for f in [
             &mut self.hpf,
             &mut self.eq_low,
@@ -269,50 +274,51 @@ impl Chain {
             self.retune(s);
         }
 
-        let mut in_peak = 0.0f32;
+        let in_peak = buf.iter().fold(0.0f32, |peak, x| peak.max(x.abs()));
         let mut out_peak = 0.0f32;
         let mut gate_gr = 0.0f32;
         let mut comp_gr = 0.0f32;
         let mut deess_gr = 0.0f32;
 
-        for sample in buf.iter_mut() {
-            let dry = *sample;
-            in_peak = in_peak.max(dry.abs());
-
-            if !s.enabled {
-                out_peak = out_peak.max(dry.abs());
-                continue;
+        if !s.enabled {
+            out_peak = in_peak;
+        } else {
+            for sample in buf.iter_mut() {
+                let x = *sample * self.coefs.input_gain;
+                *sample = if s.hpf_on { self.hpf.run(x) } else { x };
+            }
+            // RNNoise needs whole frames, so it cannot sit in the per-sample loop.
+            if s.noise_on {
+                self.denoiser.run(buf, s.noise_amount / 100.0);
             }
 
-            let mut x = dry * self.coefs.input_gain;
+            for sample in buf.iter_mut() {
+                let mut x = *sample;
+                if s.gate_on {
+                    x = self.gate(x);
+                    gate_gr = gate_gr.min(lin_to_db(self.gate_gain));
+                }
+                if s.comp_on {
+                    x = self.compress(x);
+                    comp_gr = comp_gr.min(self.comp_gain_db);
+                }
+                if s.deess_on {
+                    x = self.deess(x);
+                    deess_gr = deess_gr.min(self.deess_gain_db);
+                }
+                if s.eq_on {
+                    x = self.eq_high.run(self.eq_mid.run(self.eq_low.run(x)));
+                }
 
-            if s.hpf_on {
-                x = self.hpf.run(x);
-            }
-            if s.gate_on {
-                x = self.gate(x);
-                gate_gr = gate_gr.min(lin_to_db(self.gate_gain));
-            }
-            if s.comp_on {
-                x = self.compress(x);
-                comp_gr = comp_gr.min(self.comp_gain_db);
-            }
-            if s.deess_on {
-                x = self.deess(x);
-                deess_gr = deess_gr.min(self.deess_gain_db);
-            }
-            if s.eq_on {
-                x = self.eq_high.run(self.eq_mid.run(self.eq_low.run(x)));
-            }
+                x *= self.coefs.output_gain;
 
-            x *= self.coefs.output_gain;
+                if s.limit_on {
+                    x = self.limit(x);
+                }
 
-            if s.limit_on {
-                x = self.limit(x);
+                out_peak = out_peak.max(x.abs());
+                *sample = x;
             }
-
-            out_peak = out_peak.max(x.abs());
-            *sample = x;
         }
 
         meters.set_in_peak(in_peak);

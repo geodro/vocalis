@@ -15,7 +15,7 @@ use cpal::{Device, ErrorKind, Stream};
 use ringbuf::traits::{Producer, Split};
 use ringbuf::{HeapCons, HeapProd, HeapRb};
 
-use super::resample::Resampler;
+use crate::resample::Resampler;
 use super::{DeviceInfo, Playout, RING_SAMPLES};
 use crate::dsp::{db_to_lin, Chain};
 use crate::params::{Atomizable, Meters, Params};
