@@ -6,6 +6,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -467,6 +468,7 @@ impl VocalisView {
         Button::new("theme")
             .cursor_pointer()
             .ghost()
+            .icon(Icon::new(Lucide::Palette))
             .label("Theme")
             .dropdown_caret(true)
             .dropdown_menu(move |menu, window, cx| {
@@ -497,11 +499,11 @@ impl VocalisView {
     }
 
     fn font_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let button = |id: &'static str, label: &'static str, tooltip: &'static str, change| {
+        let button = |id: &'static str, icon: Lucide, tooltip: &'static str, change| {
             Button::new(id)
                 .cursor_pointer()
                 .ghost()
-                .label(label)
+                .icon(Icon::new(icon))
                 .tooltip(tooltip)
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.change_font_size(change, window, cx);
@@ -510,8 +512,8 @@ impl VocalisView {
 
         h_flex()
             .mr_3()
-            .child(button("font-smaller", "A\u{2212}", "Smaller text (Ctrl -)", Change::Smaller))
-            .child(button("font-bigger", "A+", "Bigger text (Ctrl +)", Change::Bigger))
+            .child(button("font-smaller", Lucide::ZoomOut, "Zoom out (Ctrl -)", Change::Smaller))
+            .child(button("font-bigger", Lucide::ZoomIn, "Zoom in (Ctrl +)", Change::Bigger))
     }
 
     fn header(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -527,6 +529,7 @@ impl VocalisView {
         let view = cx.entity().downgrade();
         let presets = Button::new("presets")
             .cursor_pointer()
+            .icon(Icon::new(Lucide::SlidersHorizontal))
             .label(current)
             .dropdown_caret(true)
             .tooltip("Presets")
@@ -594,8 +597,19 @@ impl VocalisView {
         let mut rows = extra_rows;
         rows.extend(section.rows.iter().map(|r| self.row(r, cx)));
 
+        let params = &self.shared.params;
+        let idle = section.switch.is_some_and(|slot| {
+            !<bool as Atomizable>::get(slot(params)) || !<bool as Atomizable>::get(&params.enabled)
+        });
+
         let border = cx.theme().border;
+        let title = h_flex()
+            .gap_2()
+            .child(Icon::new(section.icon).size_4().text_color(cx.theme().muted_foreground))
+            .child(explained(section.title, section.help, None, cx).font_weight(FontWeight::BOLD));
         let card = v_flex()
+            // Still usable, so it can be set up before it is switched on.
+            .when(idle, |card| card.opacity(0.5))
             .rounded_xl()
             .border_1()
             .border_color(border)
@@ -609,7 +623,7 @@ impl VocalisView {
             .child(
                 h_flex()
                     .justify_between()
-                    .child(explained(section.title, section.help, None, cx).font_weight(FontWeight::BOLD))
+                    .child(title)
                     .children(switch),
             )
             .children(description.map(|text| {
@@ -675,7 +689,7 @@ impl VocalisView {
         let row = match self.shared.engine.published_as() {
             Some(name) => {
                 let name = div().text_color(cx.theme().muted_foreground).child(name);
-                labelled("In your other apps, pick", None, name, cx)
+                labelled("Choose this microphone in your other apps", None, name, cx)
             }
             #[cfg(not(target_os = "linux"))]
             None => missing_cable_row(cx),
@@ -694,6 +708,7 @@ impl VocalisView {
                 let button = Button::new("update")
                     .cursor_pointer()
                     .primary()
+                    .icon(Icon::new(Lucide::Download))
                     .label("Update and restart")
                     .on_click(move |_, _, _| update::install(&shared.update));
                 labelled(format!("Vocalis {} is available", release.version), None, button, cx)
@@ -723,13 +738,13 @@ impl VocalisView {
         );
         let startup = Switch::new("autostart")
             .with_size(cx.global::<FontSize>().switch_size())
-            .accessibility_label("Start with the system")
+            .accessibility_label("Start at login")
             .cursor_pointer()
             .checked(self.autostart)
             .on_change(cx.listener(|view, on: &bool, window, cx| view.set_autostart(*on, window, cx)));
         vec![
-            labelled("Microphone", Some("Raw device Vocalis listens to"), picker, cx),
-            labelled("Start with the system", Some("Runs hidden in the tray at login"), startup, cx),
+            labelled("Microphone", Some("Your real microphone"), picker, cx),
+            labelled("Start at login", Some("Opens hidden in the tray"), startup, cx),
         ]
     }
 }
@@ -744,7 +759,7 @@ impl Render for VocalisView {
             self.section(&INPUT, None, input_rows, cx).into_any_element(),
             self.section(
                 &MONITOR,
-                Some("Hear the processed signal on your speakers or headphones while you tweak"),
+                Some("Listen to your processed voice. Use headphones to avoid echo"),
                 vec![hear_myself],
                 cx,
             )
@@ -900,7 +915,7 @@ fn preset_menu(
                     row.child(div().text_xs().text_color(muted).child("Default"))
                 }))
                 .child(div().text_xs().text_color(muted).child(description));
-            menu_row(active, text).py_1()
+            menu_row(active.then_some(Lucide::Check), text).py_1()
         })
         .on_click(move |_, _, _| {
             shared.params.apply(&preset_over(&shared.params.snapshot(), &settings));
@@ -913,13 +928,13 @@ fn preset_menu(
 
 /// A preset menu entry: room for the check mark, then the content. The library's
 /// own mark sits halfway down an entry, level with neither line of a preset.
-fn menu_row(checked: bool, content: impl IntoElement) -> Div {
+fn menu_row(mark_icon: Option<Lucide>, content: impl IntoElement) -> Div {
     let mark = h_flex()
         .w_4()
         // One line of text high, to sit level with the first one.
         .h_6()
         .flex_shrink_0()
-        .when(checked, |mark| mark.child(Icon::new(IconName::Check).size_4()));
+        .children(mark_icon.map(|icon| Icon::new(icon).size_4()));
 
     h_flex()
         .w_full()
@@ -931,9 +946,9 @@ fn menu_row(checked: bool, content: impl IntoElement) -> Div {
 }
 
 /// A menu entry that only shows its name.
-fn entry(label: impl Into<SharedString>, checked: bool) -> PopupMenuItem {
+fn entry(label: impl Into<SharedString>, mark_icon: Option<Lucide>) -> PopupMenuItem {
     let label = label.into();
-    PopupMenuItem::element(move |_, _| menu_row(checked, label.clone()))
+    PopupMenuItem::element(move |_, _| menu_row(mark_icon, label.clone()))
 }
 
 /// The user's own presets, then what can be done with them.
@@ -950,7 +965,7 @@ fn user_preset_items(menu: PopupMenu, shared: &Rc<Shared>, view: &WeakEntity<Voc
     for preset in own {
         let shared = shared.clone();
         let checked = matches_preset(&current, &preset.settings);
-        menu = menu.item(entry(preset.name, checked).on_click(move |_, _, _| {
+        menu = menu.item(entry(preset.name, checked.then_some(Lucide::Check)).on_click(move |_, _, _| {
             shared.params.apply(&preset_over(&shared.params.snapshot(), &preset.settings));
         }));
     }
@@ -959,13 +974,13 @@ fn user_preset_items(menu: PopupMenu, shared: &Rc<Shared>, view: &WeakEntity<Voc
     }
 
     let save = view.clone();
-    menu = menu.item(entry("Save current settings\u{2026}", false).on_click(move |_, window, cx| {
+    menu = menu.item(entry("Save current settings\u{2026}", Some(Lucide::Save)).on_click(move |_, window, cx| {
         let _ = save.update(cx, |view, cx| view.open_save_dialog(window, cx));
     }));
 
     if any {
         let manage = view.clone();
-        menu = menu.item(entry("Manage your presets\u{2026}", false).on_click(move |_, window, cx| {
+        menu = menu.item(entry("Manage your presets\u{2026}", Some(Lucide::Settings2)).on_click(move |_, window, cx| {
             let _ = manage.update(cx, |view, cx| view.open_manage_dialog(window, cx));
         }));
     }
@@ -979,6 +994,7 @@ fn open_autostart_dialog(manual: autostart::Manual, window: &mut Window, cx: &mu
         let line = manual.line.clone();
         let copy = Button::new("autostart-copy")
             .cursor_pointer()
+            .icon(Icon::new(Lucide::Copy))
             .label("Copy line")
             .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(line.clone())));
         let done = Button::new("autostart-done")
@@ -1041,11 +1057,11 @@ fn save_dialog(
     let (note, note_color) = match &state.save_problem {
         Some(problem) => (problem.clone(), cx.theme().danger),
         None if replaces => (
-            "A preset has this name and will be overwritten".into(),
+            "This replaces the preset with the same name".into(),
             cx.theme().foreground,
         ),
         None => (
-            "Gains and monitoring are not part of a preset".into(),
+            "Input gain, output gain and monitoring are not saved".into(),
             cx.theme().muted_foreground,
         ),
     };
@@ -1112,6 +1128,7 @@ fn manage_dialog(
         let delete = Button::new(("preset-remove", index))
             .cursor_pointer()
             .ghost()
+            .icon(Icon::new(Lucide::Trash))
             .label("Delete")
             .on_click(move |_, window, cx| confirm_delete(&name, &owner, window, cx));
         list = list.child(
@@ -1126,6 +1143,7 @@ fn manage_dialog(
     let path = folder.clone();
     let copy = Button::new("preset-copy-path")
         .cursor_pointer()
+        .icon(Icon::new(Lucide::Copy))
         .label("Copy folder path")
         .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(path.clone())));
     let close = Button::new("preset-close")
@@ -1158,7 +1176,7 @@ fn confirm_delete(name: &str, view: &WeakEntity<VocalisView>, window: &mut Windo
             .confirm()
             .centered()
             .title(format!("Delete \u{201c}{name}\u{201d}?"))
-            .description("Its file is removed for good.")
+            .description("This cannot be undone.")
             .ok_text("Delete")
             .ok_variant(ButtonVariant::Danger)
             .on_ok(move |_, _, cx| {

@@ -142,17 +142,17 @@ pub fn presets() -> Vec<Preset> {
     vec![
         Preset {
             name: "Flat",
-            description: "Your raw microphone \u{2014} the A/B reference",
+            description: "Your microphone with no effects, to compare",
             settings: flat,
         },
         Preset {
             name: "Broadcast",
-            description: "Balanced. Meetings, calls, Discord",
+            description: "Balanced, for meetings and calls",
             settings: Settings::default(),
         },
         Preset {
             name: "Podcast (warm)",
-            description: "Fuller and closer. Recording with the mic a hand\u{2019}s width away",
+            description: "Warm and full, for recording close to the microphone",
             settings: Settings {
                 hpf_freq: 70.0,
                 gate_threshold_db: -48.0,
@@ -169,7 +169,7 @@ pub fn presets() -> Vec<Preset> {
         },
         Preset {
             name: "Streaming (bright)",
-            description: "Cuts through compressed audio and game sound",
+            description: "Bright and clear over game sound",
             settings: Settings {
                 hpf_freq: 100.0,
                 gate_threshold_db: -40.0,
@@ -190,7 +190,7 @@ pub fn presets() -> Vec<Preset> {
         },
         Preset {
             name: "Noisy room",
-            description: "Fans, keyboards, traffic \u{2014} suppressed while you talk, gated between words",
+            description: "For fans, keyboards and traffic around you",
             settings: Settings {
                 hpf_freq: 120.0,
                 noise_on: true,

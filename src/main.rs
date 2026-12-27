@@ -11,6 +11,7 @@ mod denoise;
 mod desktop_colors;
 mod dsp;
 mod font_size;
+mod icons;
 mod instance;
 mod layout;
 mod params;
@@ -98,7 +99,7 @@ fn main() -> ExitCode {
     });
 
     let app = gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(icons::Icons)
         .with_quit_mode(QuitMode::Explicit);
     // Clicking the Dock icon while the window is closed. macOS only.
     app.on_reopen({

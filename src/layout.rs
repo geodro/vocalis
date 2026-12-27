@@ -3,10 +3,13 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32};
 
+use gpui_kit::assets::IconName;
+
 use crate::params::{Meters, Params};
 
 pub struct Section {
     pub title: &'static str,
+    pub icon: IconName,
     /// What the stage is for; empty where the title says it all.
     pub help: &'static str,
     /// The stage's on/off switch; input, monitor and output have none.
@@ -55,6 +58,7 @@ macro_rules! knob {
 
 pub static INPUT: Section = Section {
     title: "Input",
+    icon: IconName::Mic,
     help: "",
     switch: None,
     rows: &[
@@ -65,6 +69,7 @@ pub static INPUT: Section = Section {
 
 pub static MONITOR: Section = Section {
     title: "Monitor",
+    icon: IconName::Headphones,
     help: "",
     switch: None,
     rows: &[knob!(monitor_gain_db, "Monitor level", -40.0..6.0, 0.5, "dB", 1, "How loud you hear yourself. Other apps are not affected")],
@@ -74,18 +79,21 @@ pub static MONITOR: Section = Section {
 pub static CHAIN: &[Section] = &[
     Section {
         title: "High-pass filter",
+        icon: IconName::ArrowUpFromLine,
         help: "Cuts low noise from desks, fans and air conditioning",
         switch: Some(|p| &p.hpf_on),
         rows: &[knob!(hpf_freq, "Cutoff", 20.0..300.0, 1.0, "Hz", 0, "Removes sound below this pitch, such as rumble and thumps")],
     },
     Section {
         title: "Noise suppression",
+        icon: IconName::Fan,
         help: "Removes steady background noise while you talk",
         switch: Some(|p| &p.noise_on),
         rows: &[knob!(noise_amount, "Amount", 0.0..100.0, 1.0, "%", 0, "How much of the steady noise is removed. Lower it if your voice sounds watery")],
     },
     Section {
         title: "Noise gate",
+        icon: IconName::DoorOpen,
         help: "Turns the microphone down while you are not speaking",
         switch: Some(|p| &p.gate_on),
         rows: &[
@@ -99,6 +107,7 @@ pub static CHAIN: &[Section] = &[
     },
     Section {
         title: "Compressor",
+        icon: IconName::FoldVertical,
         help: "Makes quiet and loud parts closer, so your voice sounds nearer",
         switch: Some(|p| &p.comp_on),
         rows: &[
@@ -113,6 +122,7 @@ pub static CHAIN: &[Section] = &[
     },
     Section {
         title: "De-esser",
+        icon: IconName::AudioLines,
         help: "Softens harsh \u{201c}s\u{201d} sounds",
         switch: Some(|p| &p.deess_on),
         rows: &[
@@ -124,6 +134,7 @@ pub static CHAIN: &[Section] = &[
     },
     Section {
         title: "Equaliser",
+        icon: IconName::SlidersVertical,
         help: "Changes the tone: low, middle and high",
         switch: Some(|p| &p.eq_on),
         rows: &[
@@ -138,12 +149,14 @@ pub static CHAIN: &[Section] = &[
     },
     Section {
         title: "Limiter",
+        icon: IconName::ArrowDownToLine,
         help: "Stops sudden loud sounds from distorting",
         switch: Some(|p| &p.limit_on),
         rows: &[knob!(limit_ceiling_db, "Ceiling", -24.0..0.0, 0.1, "dB", 1, "The loudest your voice can ever get")],
     },
     Section {
         title: "Output",
+        icon: IconName::Volume2,
         help: "",
         switch: None,
         rows: &[

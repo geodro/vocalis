@@ -109,7 +109,7 @@ fn manual_for(desktop: &str, command: &str, granted: bool) -> Option<Manual> {
         _ => None,
     });
 
-    let unchecked = "Vocalis cannot set this up here, or check that it was done, so the switch stays off.";
+    let unchecked = "Vocalis cannot set this up or check it here, so the switch stays off.";
     let (reason, place, prefix) = match window_manager {
         Some((place, prefix)) => (unchecked, place, prefix),
         None if !handles_autostart(desktop) => (unchecked, "your window manager\u{2019}s startup file", ""),

@@ -105,7 +105,7 @@ pub fn name_problem(name: &str) -> Option<&'static str> {
     } else if name.chars().count() > LONGEST_NAME {
         Some("That name is too long")
     } else if name.starts_with('.') || name.contains(|c: char| c.is_control() || r#"/\<>:"|?*"#.contains(c)) {
-        Some("That name has characters a file cannot have")
+        Some(r#"A name cannot start with a dot or contain / \ < > : " | ? *"#)
     } else if presets().iter().any(|preset| preset.name.eq_ignore_ascii_case(name)) {
         Some("A built-in preset already has that name")
     } else {
