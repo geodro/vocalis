@@ -12,6 +12,8 @@ use crate::params::Settings;
 pub struct Config {
     pub settings: Settings,
     pub capture_target: Option<String>,
+    /// Text size in pixels; `None` is the default.
+    pub font_size: Option<f32>,
 }
 
 /// Our own directory: settings, plus the files that keep us a single instance.

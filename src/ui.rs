@@ -12,7 +12,7 @@ use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme, IndexPath, Theme, TitleBar};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, IndexPath, Sizable as _, Theme, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -20,6 +20,7 @@ use crate::audio::DeviceInfo;
 use crate::config::{active_preset, matches_preset, preset_over, presets, Preset, DEFAULT_PRESET};
 use crate::desktop_colors::DesktopColors;
 use crate::layout::{knobs, peak_to_fill, Knob, Row, Section, CHAIN, INPUT, MONITOR};
+use crate::font_size::{scaled, Change, FontSize};
 use crate::params::{Atomizable, Params};
 use crate::tray::APP_ID;
 use crate::update::{self, State};
@@ -102,7 +103,9 @@ pub fn show(shared: &Rc<Shared>, cx: &mut App) {
 fn apply_theme(window: &mut Window, cx: &mut App) {
     Theme::sync_system_appearance(Some(window), cx);
     let desktop = cx.try_global::<DesktopColors>().copied().unwrap_or_default();
+    let font_size = cx.try_global::<FontSize>().copied().unwrap_or(FontSize::new(None));
     Theme::update(cx, |theme| {
+        theme.font_size = font_size.pixels();
         let dark = theme.is_dark();
         let colors = &mut theme.colors;
         let accent = desktop.accent.unwrap_or(rgb(FALLBACK_ACCENT).into());
@@ -183,11 +186,21 @@ struct VocalisView {
 
 impl VocalisView {
     fn new(shared: Rc<Shared>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.set_global(FontSize::new(shared.config.borrow().font_size));
         apply_theme(window, cx);
         let mut subscriptions = vec![
             cx.observe_window_appearance(window, |_, window, cx| apply_theme(window, cx)),
             cx.observe_window_activation(window, |_, window, cx| apply_theme(window, cx)),
             cx.observe_global_in::<DesktopColors>(window, |_, window, cx| apply_theme(window, cx)),
+            cx.observe_keystrokes(|view, event, window, cx| {
+                let keystroke = &event.keystroke;
+                if !keystroke.modifiers.secondary(cx) {
+                    return;
+                }
+                if let Some(change) = Change::from_key(&keystroke.key) {
+                    view.change_font_size(change, window, cx);
+                }
+            }),
         ];
 
         let mut sliders = Vec::new();
@@ -300,12 +313,38 @@ impl VocalisView {
         cx: &mut Context<Self>,
     ) -> Switch {
         Switch::new(id)
+            .with_size(cx.global::<FontSize>().switch_size())
             .accessibility_label(id)
             .checked(<bool as Atomizable>::get(slot(&self.shared.params)))
             .on_change(cx.listener(move |view, on: &bool, _, cx| {
                 <bool as Atomizable>::set(slot(&view.shared.params), *on);
                 cx.notify();
             }))
+    }
+
+    fn change_font_size(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
+        let size = cx.global::<FontSize>().changed(change);
+        cx.set_global(size);
+        self.shared.config.borrow_mut().font_size = Some(size.0);
+        apply_theme(window, cx);
+        cx.notify();
+    }
+
+    fn font_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let button = |id: &'static str, label: &'static str, tooltip: &'static str, change| {
+            Button::new(id)
+                .ghost()
+                .label(label)
+                .tooltip(tooltip)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.change_font_size(change, window, cx);
+                }))
+        };
+
+        h_flex()
+            .mr_3()
+            .child(button("font-smaller", "A\u{2212}", "Smaller text (Ctrl -)", Change::Smaller))
+            .child(button("font-bigger", "A+", "Bigger text (Ctrl +)", Change::Bigger))
     }
 
     fn header(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -315,23 +354,34 @@ impl VocalisView {
             .label(current)
             .dropdown_caret(true)
             .tooltip("Presets")
-            .dropdown_menu(move |menu, _, _| preset_menu(menu, &shared));
+            .dropdown_menu(move |menu, window, _| {
+                let width = scaled(px(300.)).to_pixels(window.rem_size());
+                preset_menu(menu, width, &shared)
+            });
         let processing = h_flex()
             .gap_2()
+            .child(self.font_buttons(cx))
             .child(div().text_sm().child("Processing"))
             .child(self.param_switch("Processing", |p| &p.enabled, cx));
 
-        if matches!(window.window_decorations(), Decorations::Client { .. }) {
-            let title = div().font_weight(FontWeight::BOLD).child("Vocalis");
+        let client = matches!(window.window_decorations(), Decorations::Client { .. });
+        // Zoomed in or narrow, the controls no longer fit in the title bar.
+        let roomy = window.viewport_size().width >= scaled(px(680.)).to_pixels(window.rem_size());
+        let title = || div().font_weight(FontWeight::BOLD).child("Vocalis");
+
+        if client && roomy {
             return TitleBar::new()
-                .h(px(48.))
+                .h(scaled(px(48.)))
                 .child(presets)
-                .child(title)
+                .child(title())
                 .child(processing.pr_3())
                 .into_any_element();
         }
-        h_flex()
+
+        let toolbar = h_flex()
             .flex_shrink_0()
+            .flex_wrap()
+            .gap_2()
             .justify_between()
             .px_4()
             .py_2()
@@ -339,8 +389,16 @@ impl VocalisView {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(presets)
-            .child(processing)
-            .into_any_element()
+            .child(processing);
+
+        if client {
+            return v_flex()
+                .flex_shrink_0()
+                .child(TitleBar::new().h(scaled(px(48.))).child(title()))
+                .child(toolbar)
+                .into_any_element();
+        }
+        toolbar.into_any_element()
     }
 
     fn section(
@@ -384,7 +442,8 @@ impl VocalisView {
             Row::Level(title, peak) => {
                 let fill = peak_to_fill(peak(&self.shared.meters));
                 let bar = div()
-                    .w(CONTROL_WIDTH)
+                    .w(scaled(CONTROL_WIDTH))
+                    .max_w_full()
                     .h_2()
                     .rounded_full()
                     .overflow_hidden()
@@ -405,9 +464,15 @@ impl VocalisView {
             .iter()
             .find(|(candidate, _)| std::ptr::eq(*candidate, knob))
             .expect("every knob in the layout gets a slider");
+        let track = div()
+            .w(scaled(CONTROL_WIDTH))
+            .min_w_0()
+            .debug_selector(|| knob.title.into())
+            .child(Slider::new(slider).accessibility_label(knob.title));
         let control = h_flex()
+            .max_w_full()
             .gap_2()
-            .child(div().w(CONTROL_WIDTH).child(Slider::new(slider).accessibility_label(knob.title)))
+            .child(track)
             .child(value_label(knob.format(knob_value(knob, &self.shared.params)), cx));
         labelled(knob.title, None, control, cx)
     }
@@ -456,12 +521,13 @@ impl VocalisView {
     }
 
     fn input_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let picker = div().w(px(300.)).child(
+        let picker = div().w(scaled(px(300.))).max_w_full().child(
             Select::new(&self.microphone)
                 .accessibility_label("Microphone")
                 .placeholder("Not connected"),
         );
         let startup = Switch::new("autostart")
+            .with_size(cx.global::<FontSize>().switch_size())
             .accessibility_label("Start with the system")
             .checked(self.autostart)
             .on_change(cx.listener(|view, on: &bool, _, cx| view.set_autostart(*on, cx)));
@@ -514,7 +580,7 @@ impl Render for VocalisView {
                             .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
-                            .child(v_flex().w_full().max_w(px(640.)).mx_auto().p_6().gap_6().children(sections)),
+                            .child(v_flex().w_full().max_w(scaled(px(640.))).mx_auto().p_6().gap_6().children(sections)),
                     )
                     .child(div().absolute().inset_0().child(scrollbar(&self.scroll))),
             )
@@ -541,7 +607,8 @@ fn knob_value(knob: &Knob, params: &Params) -> f32 {
 
 fn value_label(text: String, cx: &App) -> Div {
     h_flex()
-        .w(px(72.))
+        // Grows with the text: 72px at the default size.
+        .w(rems(4.5))
         .justify_end()
         .text_sm()
         .text_color(cx.theme().muted_foreground)
@@ -555,7 +622,9 @@ fn labelled(
     cx: &App,
 ) -> AnyElement {
     h_flex()
-        .min_h(px(52.))
+        .min_h(scaled(px(52.)))
+        // Zoomed in, the control moves under its title rather than off the edge.
+        .flex_wrap()
         .px_4()
         .py_2()
         .gap_4()
@@ -567,9 +636,9 @@ fn labelled(
         .into_any_element()
 }
 
-fn preset_menu(menu: PopupMenu, shared: &Rc<Shared>) -> PopupMenu {
+fn preset_menu(menu: PopupMenu, width: Pixels, shared: &Rc<Shared>) -> PopupMenu {
     let current = shared.params.snapshot();
-    presets().into_iter().fold(menu.min_w(px(300.)), |menu, preset| {
+    presets().into_iter().fold(menu.min_w(width), |menu, preset| {
         let Preset { name, description, settings } = preset;
         let active = matches_preset(&current, &settings);
         let shared = shared.clone();
@@ -704,6 +773,63 @@ mod tests {
         slider.update(cx, |_, cx| cx.emit(SliderEvent::Change(120.0.into())));
         cx.run_until_parked();
         assert_eq!(shared.params.snapshot().hpf_freq, 120.0);
+    }
+
+    #[gpui_kit::test]
+    fn the_text_size_follows_the_buttons_and_shortcuts(cx: &mut TestAppContext) {
+        let (shared, _, window) = open(Config::default(), cx);
+        let mut window = VisualTestContext::from_window(window, cx);
+        let size = |window: &mut VisualTestContext| {
+            window.run_until_parked();
+            window.update(|window, cx| {
+                window.render_frame(cx);
+                window.rem_size()
+            })
+        };
+        assert_eq!(size(&mut window), px(16.));
+
+        window.update(|window, cx| window.click("font-bigger", cx));
+        assert_eq!(size(&mut window), px(18.));
+        assert_eq!(shared.config.borrow().font_size, Some(18.));
+
+        window.simulate_keystrokes("secondary-- secondary--");
+        assert_eq!(size(&mut window), px(14.));
+
+        window.simulate_keystrokes("secondary-0");
+        assert_eq!(size(&mut window), px(16.));
+    }
+
+    #[gpui_kit::test]
+    fn the_saved_text_size_is_restored(cx: &mut TestAppContext) {
+        let config = Config { font_size: Some(20.), ..Config::default() };
+        let (_, _, window) = open(config, cx);
+        let size = window.update(cx, |_, window, cx| {
+            window.render_frame(cx);
+            window.rem_size()
+        });
+        assert_eq!(size.unwrap(), px(20.));
+    }
+
+    #[gpui_kit::test]
+    fn at_the_largest_size_nothing_leaves_a_narrow_window(cx: &mut TestAppContext) {
+        let config = Config { font_size: Some(32.), ..Config::default() };
+        let (_, _, window) = open(config, cx);
+        let mut window = VisualTestContext::from_window(window, cx);
+        // The smallest width the window allows.
+        let width = px(520.);
+        window.simulate_resize(size(width, px(860.)));
+        window.run_until_parked();
+        window.update(|window, cx| window.render_frame(cx));
+
+        for knob in knobs() {
+            let bounds = window.debug_bounds(knob.title).unwrap();
+            assert!(bounds.size.width > px(0.), "{} vanished", knob.title);
+            assert!(bounds.right() <= width, "{}: {bounds:?}", knob.title);
+        }
+        for id in ["High-pass filter", "Hear myself", "autostart", "Processing", "font-bigger"] {
+            let bounds = window.update(|window, _| window.find(id).bounds());
+            assert!(bounds.left() >= px(0.) && bounds.right() <= width, "{id}: {bounds:?}");
+        }
     }
 
     #[gpui_kit::test]
