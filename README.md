@@ -203,6 +203,23 @@ top‑right bypasses the whole chain, so you can A/B against your raw mic instan
 
 Settings and the chosen microphone are saved on close and restored next launch.
 
+### Your own presets
+
+*Save current settings* in the preset menu writes one JSON file per preset, named
+after it, to the `presets` folder, and *Manage your presets* deletes them:
+
+| Install | Folder |
+|---|---|
+| Flatpak | `~/.var/app/co.dumitres.Vocalis/config/vocalis/presets/` |
+| AppImage, from source | `~/.config/vocalis/presets/` |
+| Windows | `%APPDATA%\vocalis\presets\` |
+| macOS | `~/Library/Application Support/vocalis/presets/` |
+
+Copy the files to back them up; files put there show up in the menu. Gains and
+monitoring belong to your setup, so they are not part of a preset. Under Flatpak
+a symlink pointing outside the app's folder needs access to its target, for
+example `flatpak override --user --filesystem=~/dotfiles co.dumitres.Vocalis`.
+
 ---
 
 ## 🧠 How it works

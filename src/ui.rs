@@ -6,13 +6,15 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::dialog::Dialog;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme, IndexPath, Sizable as _, Theme, TitleBar};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, IconName, IndexPath, Sizable as _, Theme, TitleBar, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -25,6 +27,7 @@ use crate::params::{Atomizable, Params};
 use crate::themes::{Look, Selected, CHOICES};
 use crate::tray::APP_ID;
 use crate::update::{self, State};
+use crate::user_presets::{self, UserPreset};
 use crate::{autostart, Shared};
 
 /// For desktops that do not report an accent colour.
@@ -112,6 +115,8 @@ fn apply_theme(window: &mut Window, cx: &mut App) {
     let font_size = cx.try_global::<FontSize>().copied().unwrap_or(FontSize::new(None));
     Theme::update(cx, |theme| {
         theme.font_size = font_size.pixels();
+        // Dark enough that a dialog clearly stands in front.
+        theme.colors.overlay = black().opacity(0.6);
         // A palette brings all its own colours; the desktop's stay out of it.
         if let Look::Palette(palette) = look {
             palette.paint(theme);
@@ -195,6 +200,14 @@ struct VocalisView {
     sliders: Vec<(&'static Knob, Entity<SliderState>)>,
     microphone: Entity<SelectState<Vec<Microphone>>>,
     devices: Vec<DeviceInfo>,
+    user_presets: Vec<UserPreset>,
+    preset_name: Entity<InputState>,
+    /// Why the last try to save a preset failed, shown in its dialog.
+    save_problem: Option<String>,
+    /// The save dialog is open.
+    saving: bool,
+    /// Refreshes since the preset folder was last read.
+    since_reload: u32,
     autostart: bool,
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
@@ -252,6 +265,15 @@ impl VocalisView {
             view.pick_microphone(target.clone());
         }));
 
+        let preset_name = cx.new(|cx| InputState::new(window, cx).placeholder("Preset name"));
+        subscriptions.push(cx.subscribe_in(&preset_name, window, |view, _, event, window, cx| match event {
+            InputEvent::PressEnter { .. } => view.save_preset(window, cx),
+            // Keeps the button's label, Save or Replace, in step.
+            InputEvent::Change => cx.notify(),
+            _ => {}
+        }));
+        let user_presets = user_presets::load(&shared.presets_dir);
+
         cx.spawn_in(window, async move |view, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(50)).await;
@@ -268,6 +290,11 @@ impl VocalisView {
             sliders,
             microphone,
             devices,
+            user_presets,
+            preset_name,
+            save_problem: None,
+            saving: false,
+            since_reload: 0,
             autostart: autostart::is_enabled(),
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
@@ -291,6 +318,12 @@ impl VocalisView {
                 select.set_selected_value(&target, window, cx);
             });
             self.devices = devices;
+        }
+
+        // Once a second, to notice files added or edited from outside.
+        self.since_reload += 1;
+        if self.since_reload >= 20 {
+            self.reload_presets();
         }
         cx.notify();
     }
@@ -338,6 +371,64 @@ impl VocalisView {
                 <bool as Atomizable>::set(slot(&view.shared.params), *on);
                 cx.notify();
             }))
+    }
+
+    fn reload_presets(&mut self) {
+        self.user_presets = user_presets::load(&self.shared.presets_dir);
+        self.since_reload = 0;
+    }
+
+    fn open_save_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_problem = None;
+        self.saving = true;
+        self.preset_name.update(cx, |input, cx| input.set_value("", window, cx));
+        let view = cx.entity().downgrade();
+
+        // Later, or the closing menu takes the focus back from the dialog.
+        window.defer(cx, move |window, cx| {
+            let owner = view.clone();
+            window.open_dialog(cx, move |dialog, window, cx| save_dialog(dialog, &owner, window, cx));
+            let _ = view.update(cx, |view, cx| {
+                view.preset_name.update(cx, |input, cx| input.focus(window, cx));
+            });
+        });
+    }
+
+    fn open_manage_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.entity().downgrade();
+        window.defer(cx, move |window, cx| {
+            window.open_dialog(cx, move |dialog, window, cx| manage_dialog(dialog, &view, window, cx));
+        });
+    }
+
+    /// Saves under the typed name and closes the dialog, or says why not.
+    fn save_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Enter can reach here twice: from the input and from the dialog.
+        if !self.saving {
+            return;
+        }
+        let name = self.preset_name.read(cx).value().trim().to_string();
+        self.save_problem = user_presets::name_problem(&name).map(String::from).or_else(|| {
+            let settings = self.shared.params.snapshot();
+            user_presets::save(&self.shared.presets_dir, &name, &settings)
+                .err()
+                .map(|e| format!("Could not save: {e}"))
+        });
+
+        if self.save_problem.is_none() {
+            self.saving = false;
+            window.close_dialog(cx);
+        }
+        self.reload_presets();
+        cx.notify();
+    }
+
+    fn delete_preset(&mut self, name: &str, cx: &mut Context<Self>) {
+        if let Err(e) = user_presets::delete(&self.shared.presets_dir, name) {
+            eprintln!("vocalis: cannot delete preset {name}: {e}");
+        }
+        self.reload_presets();
+        cx.notify();
     }
 
     fn set_theme(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -401,16 +492,25 @@ impl VocalisView {
     }
 
     fn header(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let current = active_preset(&self.shared.params.snapshot()).unwrap_or("Custom");
+        let settings = self.shared.params.snapshot();
+        let current: SharedString = active_preset(&settings)
+            .map(SharedString::from)
+            .or_else(|| {
+                let own = self.user_presets.iter().find(|p| matches_preset(&settings, &p.settings));
+                own.map(|p| p.name.clone().into())
+            })
+            .unwrap_or_else(|| "Custom".into());
         let shared = self.shared.clone();
+        let view = cx.entity().downgrade();
         let presets = Button::new("presets")
             .cursor_pointer()
             .label(current)
             .dropdown_caret(true)
             .tooltip("Presets")
             .dropdown_menu(move |menu, window, _| {
-                let width = scaled(px(300.)).to_pixels(window.rem_size());
-                preset_menu(menu, width, &shared)
+                let zoomed = |length| scaled(length).to_pixels(window.rem_size());
+                let menu = menu.max_h(zoomed(px(520.))).scrollable(true);
+                preset_menu(menu, zoomed(px(300.)), &shared, &view)
             });
         let presets = h_flex()
             .flex_wrap()
@@ -700,29 +800,247 @@ fn labelled(
         .into_any_element()
 }
 
-fn preset_menu(menu: PopupMenu, width: Pixels, shared: &Rc<Shared>) -> PopupMenu {
+fn preset_menu(
+    menu: PopupMenu,
+    width: Pixels,
+    shared: &Rc<Shared>,
+    view: &WeakEntity<VocalisView>,
+) -> PopupMenu {
     let current = shared.params.snapshot();
-    presets().into_iter().fold(menu.min_w(width), |menu, preset| {
+    let menu = menu.min_w(width).label("Built-in");
+    let menu = presets().into_iter().fold(menu, |menu, preset| {
         let Preset { name, description, settings } = preset;
         let active = matches_preset(&current, &settings);
         let shared = shared.clone();
         let item = PopupMenuItem::element(move |_, cx| {
             let muted = cx.theme().muted_foreground;
-            v_flex()
-                .w_full()
-                .cursor_pointer()
-                .py_1()
+            let text = v_flex()
                 .child(h_flex().gap_2().child(name).when(name == DEFAULT_PRESET, |row| {
                     row.child(div().text_xs().text_color(muted).child("Default"))
                 }))
-                .child(div().text_xs().text_color(muted).child(description))
+                .child(div().text_xs().text_color(muted).child(description));
+            menu_row(active, text).py_1()
         })
-        .checked(active)
         .on_click(move |_, _, _| {
             shared.params.apply(&preset_over(&shared.params.snapshot(), &settings));
         });
         menu.item(item)
-    })
+    });
+
+    user_preset_items(menu, shared, view)
+}
+
+/// A preset menu entry: room for the check mark, then the content. The library's
+/// own mark sits halfway down an entry, level with neither line of a preset.
+fn menu_row(checked: bool, content: impl IntoElement) -> Div {
+    let mark = h_flex()
+        .w_4()
+        // One line of text high, to sit level with the first one.
+        .h_6()
+        .flex_shrink_0()
+        .when(checked, |mark| mark.child(Icon::new(IconName::Check).size_4()));
+
+    h_flex()
+        .w_full()
+        .cursor_pointer()
+        .items_start()
+        .gap_2()
+        .child(mark)
+        .child(content)
+}
+
+/// A menu entry that only shows its name.
+fn entry(label: impl Into<SharedString>, checked: bool) -> PopupMenuItem {
+    let label = label.into();
+    PopupMenuItem::element(move |_, _| menu_row(checked, label.clone()))
+}
+
+/// The user's own presets, then what can be done with them.
+fn user_preset_items(menu: PopupMenu, shared: &Rc<Shared>, view: &WeakEntity<VocalisView>) -> PopupMenu {
+    let current = shared.params.snapshot();
+    // Read now, so the menu matches the folder the moment it opens.
+    let own = user_presets::load(&shared.presets_dir);
+    let any = !own.is_empty();
+
+    let mut menu = menu.separator();
+    if any {
+        menu = menu.label("Your presets");
+    }
+    for preset in own {
+        let shared = shared.clone();
+        let checked = matches_preset(&current, &preset.settings);
+        menu = menu.item(entry(preset.name, checked).on_click(move |_, _, _| {
+            shared.params.apply(&preset_over(&shared.params.snapshot(), &preset.settings));
+        }));
+    }
+    if any {
+        menu = menu.separator();
+    }
+
+    let save = view.clone();
+    menu = menu.item(entry("Save current settings\u{2026}", false).on_click(move |_, window, cx| {
+        let _ = save.update(cx, |view, cx| view.open_save_dialog(window, cx));
+    }));
+
+    if any {
+        let manage = view.clone();
+        menu = menu.item(entry("Manage your presets\u{2026}", false).on_click(move |_, window, cx| {
+            let _ = manage.update(cx, |view, cx| view.open_manage_dialog(window, cx));
+        }));
+    }
+
+    menu
+}
+
+/// Wide enough for its content at any zoom, but never wider than the window.
+fn dialog_width(window: &Window) -> Pixels {
+    let wanted = scaled(px(420.)).to_pixels(window.rem_size());
+    wanted.min(window.viewport_size().width - px(32.))
+}
+
+fn save_dialog(
+    dialog: Dialog,
+    view: &WeakEntity<VocalisView>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Dialog {
+    let Some(entity) = view.upgrade() else { return dialog };
+    let state = entity.read(cx);
+    let input = state.preset_name.clone();
+    let typed = input.read(cx).value().trim().to_string();
+    let replaces = state
+        .user_presets
+        .iter()
+        .any(|preset| user_presets::same_name(&preset.name, &typed));
+
+    let (note, note_color) = match &state.save_problem {
+        Some(problem) => (problem.clone(), cx.theme().danger),
+        None if replaces => (
+            "A preset has this name and will be overwritten".into(),
+            cx.theme().foreground,
+        ),
+        None => (
+            "Gains and monitoring are not part of a preset".into(),
+            cx.theme().muted_foreground,
+        ),
+    };
+
+    let cancel = view.clone();
+    let cancel = Button::new("preset-cancel")
+        .cursor_pointer()
+        .label("Cancel")
+        .on_click(move |_, window, cx| {
+            let _ = cancel.update(cx, |view, _| view.saving = false);
+            window.close_dialog(cx);
+        });
+
+    let save = view.clone();
+    let save = Button::new("preset-save")
+        .cursor_pointer()
+        .primary()
+        .label(if replaces { "Replace" } else { "Save" })
+        .on_click(move |_, window, cx| {
+            let _ = save.update(cx, |view, cx| view.save_preset(window, cx));
+        });
+
+    let confirm = view.clone();
+    let closed = view.clone();
+    dialog
+        .title("Save preset")
+        .centered()
+        .w(dialog_width(window))
+        .child(
+            v_flex()
+                .gap_2()
+                .child(Input::new(&input))
+                .child(div().text_sm().text_color(note_color).child(note)),
+        )
+        .footer(h_flex().justify_end().gap_2().child(cancel).child(save))
+        // Enter anywhere in the dialog; `save_preset` closes it itself.
+        .on_ok(move |_, window, cx| {
+            let _ = confirm.update(cx, |view, cx| view.save_preset(window, cx));
+            false
+        })
+        .on_close(move |_, _, cx| {
+            let _ = closed.update(cx, |view, _| view.saving = false);
+        })
+}
+
+fn manage_dialog(
+    dialog: Dialog,
+    view: &WeakEntity<VocalisView>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Dialog {
+    let Some(entity) = view.upgrade() else { return dialog };
+    let state = entity.read(cx);
+    let folder = state.shared.presets_dir.display().to_string();
+    let muted = cx.theme().muted_foreground;
+
+    let mut list = v_flex().gap_1();
+    if state.user_presets.is_empty() {
+        list = list.child(div().text_color(muted).child("You have no saved presets."));
+    }
+    for (index, preset) in state.user_presets.iter().enumerate() {
+        let owner = view.clone();
+        let name = preset.name.clone();
+        let delete = Button::new(("preset-remove", index))
+            .cursor_pointer()
+            .ghost()
+            .label("Delete")
+            .on_click(move |_, window, cx| confirm_delete(&name, &owner, window, cx));
+        list = list.child(
+            h_flex()
+                .justify_between()
+                .gap_4()
+                .child(div().min_w_0().child(preset.name.clone()))
+                .child(delete),
+        );
+    }
+
+    let path = folder.clone();
+    let copy = Button::new("preset-copy-path")
+        .cursor_pointer()
+        .label("Copy folder path")
+        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(path.clone())));
+    let close = Button::new("preset-close")
+        .cursor_pointer()
+        .primary()
+        .label("Done")
+        .on_click(|_, window, cx| window.close_dialog(cx));
+
+    dialog
+        .title("Your presets")
+        .centered()
+        .w(dialog_width(window))
+        .child(
+            v_flex()
+                .gap_3()
+                .child(list)
+                .child(div().text_xs().text_color(muted).child(format!("Saved in {folder}"))),
+        )
+        .footer(h_flex().justify_between().gap_2().child(copy).child(close))
+}
+
+fn confirm_delete(name: &str, view: &WeakEntity<VocalisView>, window: &mut Window, cx: &mut App) {
+    let name = name.to_string();
+    let view = view.clone();
+
+    window.open_alert_dialog(cx, move |dialog, _, _| {
+        let target = name.clone();
+        let owner = view.clone();
+        dialog
+            .confirm()
+            .centered()
+            .title(format!("Delete \u{201c}{name}\u{201d}?"))
+            .description("Its file is removed for good.")
+            .ok_text("Delete")
+            .ok_variant(ButtonVariant::Danger)
+            .on_ok(move |_, _, cx| {
+                let _ = owner.update(cx, |view, cx| view.delete_preset(&target, cx));
+                true
+            })
+    });
 }
 
 #[cfg(test)]
@@ -752,6 +1070,14 @@ mod tests {
         DeviceInfo { name: name.into(), description: format!("{name} microphone") }
     }
 
+    /// A new, not yet created directory for each window a test opens.
+    fn scratch_dir() -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!("vocalis-ui-test-{}-{number}", std::process::id()))
+    }
+
     fn open(config: Config, cx: &mut TestAppContext) -> (Rc<Shared>, Entity<VocalisView>, AnyWindowHandle) {
         let shared = Rc::new(Shared {
             params: Arc::new(Params::new(&config.settings)),
@@ -759,6 +1085,7 @@ mod tests {
             engine: Engine::disconnected(vec![device("a"), device("b")]),
             config: RefCell::new(config),
             update: Default::default(),
+            presets_dir: scratch_dir(),
         });
         cx.update(gpui_kit::init);
         let opened = cx.update(|cx| {
@@ -945,5 +1272,68 @@ mod tests {
         let picker = view.read_with(cx, |view, _| view.microphone.clone());
         assert!(picker.read_with(cx, |picker, _| picker.selected_value().is_none()));
         assert_eq!(shared.config.borrow().capture_target.as_deref(), Some("gone"));
+    }
+
+    /// Opens the preset menu and picks the entry `up` places from the bottom.
+    fn pick_from_the_end(window: &mut VisualTestContext, up: usize) {
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("presets", cx);
+        });
+        window.run_until_parked();
+        // Upwards from nothing selected starts at the last entry.
+        window.simulate_keystrokes(&format!("{}enter", "up ".repeat(up)));
+        window.run_until_parked();
+        window.update(|window, cx| window.render_frame(cx));
+    }
+
+    fn dialog_open(window: &mut VisualTestContext) -> bool {
+        window.update(|window, cx| window.has_active_dialog(cx))
+    }
+
+    #[gpui_kit::test]
+    fn a_preset_can_be_saved_and_deleted_through_dialogs(cx: &mut TestAppContext) {
+        let config = Config {
+            settings: Settings { comp_ratio: 7.5, ..Settings::default() },
+            ..Config::default()
+        };
+        let (shared, _, window) = open(config, cx);
+        let mut window = VisualTestContext::from_window(window, cx);
+        let names = || {
+            let saved = user_presets::load(&shared.presets_dir);
+            saved.into_iter().map(|preset| preset.name).collect::<Vec<_>>()
+        };
+
+        // "Save current settings" is last while there is nothing to manage.
+        pick_from_the_end(&mut window, 1);
+        assert!(dialog_open(&mut window));
+
+        // A refused name keeps the dialog open.
+        window.simulate_input("flat");
+        window.simulate_keystrokes("enter");
+        window.run_until_parked();
+        assert!(dialog_open(&mut window));
+        assert!(names().is_empty());
+
+        window.simulate_keystrokes("secondary-a");
+        window.simulate_input("Desk");
+        window.simulate_keystrokes("enter");
+        window.run_until_parked();
+        assert!(!dialog_open(&mut window));
+        assert_eq!(names(), ["Desk"]);
+
+        // "Manage your presets" is now the last entry.
+        pick_from_the_end(&mut window, 1);
+        window.update(|window, cx| window.click(("preset-remove", 0usize), cx));
+        window.run_until_parked();
+        assert_eq!(names(), ["Desk"], "deleted without asking");
+
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("ok", cx);
+        });
+        window.run_until_parked();
+        assert!(names().is_empty());
+        std::fs::remove_dir_all(&shared.presets_dir).unwrap();
     }
 }
