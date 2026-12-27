@@ -24,7 +24,7 @@ use crate::config::{active_preset, matches_preset, preset_over, presets, Preset,
 use crate::desktop_colors::DesktopColors;
 use crate::layout::{knobs, peak_to_fill, Knob, Row, Section, CHAIN, INPUT, MONITOR};
 use crate::font_size::{scaled, Change, FontSize};
-use crate::params::{Atomizable, Params};
+use crate::params::{Atomizable, Meters, Params, Settings};
 use crate::themes::{Look, Selected, CHOICES};
 use crate::tray::APP_ID;
 use crate::update::{self, State};
@@ -34,6 +34,13 @@ use crate::{autostart, Shared};
 /// For desktops that do not report an accent colour.
 const FALLBACK_ACCENT: u32 = 0x2ea043;
 const CONTROL_WIDTH: Pixels = px(240.);
+/// How often the window looks for changes: about 60 times a second.
+const REFRESH: Duration = Duration::from_millis(16);
+/// Refreshes between redraws while nothing moves, about ten a second. That is
+/// for what is not compared, such as an update turning up.
+const IDLE_REDRAW: u32 = 6;
+/// Refreshes between looks at the preset folder, about a second.
+const PRESET_RELOAD: u32 = 60;
 /// The scrollbar thumb while pointed at or dragged; at rest it keeps the
 /// library's 6px.
 const SCROLLBAR_WIDE: Pixels = px(12.);
@@ -209,6 +216,9 @@ struct VocalisView {
     saving: bool,
     /// Refreshes since the preset folder was last read.
     since_reload: u32,
+    /// What the last redraw showed of the things that move.
+    drawn: Option<(Settings, [u16; 5])>,
+    refreshes: u32,
     autostart: bool,
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
@@ -277,7 +287,7 @@ impl VocalisView {
 
         cx.spawn_in(window, async move |view, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_millis(50)).await;
+                cx.background_executor().timer(REFRESH).await;
                 // Fails once the window is gone, which is when to stop.
                 if view.update_in(cx, |view, window, cx| view.refresh(window, cx)).is_err() {
                     return;
@@ -296,6 +306,8 @@ impl VocalisView {
             save_problem: None,
             saving: false,
             since_reload: 0,
+            drawn: None,
+            refreshes: 0,
             autostart: autostart::is_enabled(),
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
@@ -323,10 +335,17 @@ impl VocalisView {
 
         // Once a second, to notice files added or edited from outside.
         self.since_reload += 1;
-        if self.since_reload >= 20 {
+        if self.since_reload >= PRESET_RELOAD {
             self.reload_presets();
         }
-        cx.notify();
+
+        // A redraw lays out the whole window, so only do it when it would show.
+        let now = Some((self.shared.params.snapshot(), meter_positions(&self.shared.meters)));
+        self.refreshes = self.refreshes.wrapping_add(1);
+        if now != self.drawn || self.refreshes % IDLE_REDRAW == 0 {
+            self.drawn = now;
+            cx.notify();
+        }
     }
 
     fn pick_microphone(&self, target: Option<String>) {
@@ -783,6 +802,19 @@ fn knob_value(knob: &Knob, params: &Params) -> f32 {
     <f32 as Atomizable>::get((knob.slot)(params))
 }
 
+/// The meters rounded to what can be told apart on screen.
+fn meter_positions(meters: &Meters) -> [u16; 5] {
+    let bar = |peak: f32| (peak_to_fill(peak) * 500.) as u16;
+    let readout = |db: f32| (db.abs() * 10.) as u16;
+    [
+        bar(meters.in_peak()),
+        bar(meters.out_peak()),
+        readout(meters.gate_gr_db()),
+        readout(meters.comp_gr_db()),
+        readout(meters.deess_gr_db()),
+    ]
+}
+
 /// Puts one setting back to its default.
 fn reset_knob(knob: &Knob, params: &Params) {
     let default = knob_value(knob, &Params::new(&Default::default()));
@@ -1157,7 +1189,6 @@ mod tests {
     use super::*;
     use crate::audio::Engine;
     use crate::config::Config;
-    use crate::params::{Meters, Settings};
 
     fn device(name: &str) -> DeviceInfo {
         DeviceInfo { name: name.into(), description: format!("{name} microphone") }
