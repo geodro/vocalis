@@ -1,20 +1,46 @@
 //! Status-notifier tray icon. It only flips atomics; the GTK timer in `ui` picks
 //! the changes up on the main thread, so no widget is ever touched from here.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use ksni::blocking::TrayMethods;
 
-use super::{Requests, APP_ID};
+use super::{preset_entries, Requests, APP_ID, RELOAD_EVERY};
+use crate::cli::Command;
 use crate::params::{Atomizable, Params};
+use crate::user_presets::{self, UserPreset};
 
 const ICON: &str = "co.dumitres.Vocalis-symbolic";
 
 pub struct VocalisTray {
     params: Arc<Params>,
     requests: Arc<Requests>,
+    presets_dir: PathBuf,
+}
+
+impl VocalisTray {
+    fn preset_menu(&self) -> Vec<ksni::MenuItem<Self>> {
+        use ksni::menu::*;
+
+        preset_entries(&user_presets::all(&self.presets_dir), &self.params)
+            .into_iter()
+            .map(|(name, checked)| {
+                CheckmarkItem {
+                    // A single underscore would mark an access key.
+                    label: name.replace('_', "__"),
+                    checked,
+                    activate: Box::new(move |this: &mut Self| {
+                        Command::Preset(name.clone()).run(&this.params, &this.presets_dir);
+                    }),
+                    ..Default::default()
+                }
+                .into()
+            })
+            .collect()
+    }
 }
 
 impl ksni::Tray for VocalisTray {
@@ -71,6 +97,7 @@ impl ksni::Tray for VocalisTray {
                 ..Default::default()
             }
             .into(),
+            SubMenu { label: "Presets".into(), submenu: self.preset_menu(), ..Default::default() }.into(),
             MenuItem::Separator,
             StandardItem {
                 label: "Quit".into(),
@@ -104,29 +131,61 @@ fn icon_theme_path() -> String {
 pub struct Handle {
     tray: ksni::blocking::Handle<VocalisTray>,
     params: Arc<Params>,
-    shown: Cell<(bool, bool)>,
+    presets_dir: PathBuf,
+    presets: RefCell<Vec<UserPreset>>,
+    syncs: Cell<u32>,
+    shown: RefCell<Shown>,
+}
+
+/// Everything in the menu that can change.
+#[derive(PartialEq)]
+struct Shown {
+    enabled: bool,
+    monitor_on: bool,
+    presets: Vec<(String, bool)>,
+}
+
+fn shown(params: &Params, presets: &[UserPreset]) -> Shown {
+    Shown {
+        enabled: <bool as Atomizable>::get(&params.enabled),
+        monitor_on: <bool as Atomizable>::get(&params.monitor_on),
+        presets: preset_entries(presets, params),
+    }
 }
 
 impl Handle {
-    /// The menu is only rebuilt when asked to, so its ticks would otherwise miss
-    /// whatever is switched in the window.
+    /// The menu is only rebuilt when asked to, so it would otherwise miss
+    /// whatever is changed in the window or the preset folder.
     pub fn sync(&self) {
-        let now = ticks(&self.params);
-        if self.shown.replace(now) != now {
+        self.syncs.set(self.syncs.get().wrapping_add(1));
+        if self.syncs.get() % RELOAD_EVERY == 0 {
+            self.presets.replace(user_presets::all(&self.presets_dir));
+        }
+
+        let now = shown(&self.params, &self.presets.borrow());
+        if *self.shown.borrow() != now {
+            self.shown.replace(now);
             self.tray.update(|_| {});
         }
     }
 }
 
-fn ticks(params: &Params) -> (bool, bool) {
-    (<bool as Atomizable>::get(&params.enabled), <bool as Atomizable>::get(&params.monitor_on))
-}
-
 /// Returns the tray handle; dropping it removes the icon, so keep it alive.
-pub fn spawn(params: Arc<Params>, requests: Arc<Requests>) -> Option<Handle> {
-    let tray = VocalisTray { params: params.clone(), requests };
+pub fn spawn(params: Arc<Params>, requests: Arc<Requests>, presets_dir: PathBuf) -> Option<Handle> {
+    let tray = VocalisTray { params: params.clone(), requests, presets_dir: presets_dir.clone() };
     match tray.disable_dbus_name(in_flatpak()).spawn() {
-        Ok(tray) => Some(Handle { tray, shown: Cell::new(ticks(&params)), params }),
+        Ok(tray) => {
+            let presets = user_presets::all(&presets_dir);
+            let shown = RefCell::new(shown(&params, &presets));
+            Some(Handle {
+                tray,
+                params,
+                presets_dir,
+                presets: RefCell::new(presets),
+                syncs: Cell::new(0),
+                shown,
+            })
+        }
         Err(e) => {
             eprintln!("vocalis: no system tray available: {e}");
             None

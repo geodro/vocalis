@@ -148,7 +148,7 @@ fn fail(message: &str) -> ExitCode {
 /// behind and this picks it up, whether or not a window is open.
 fn watch_requests(shared: Rc<Shared>, instance: Instance, cx: &mut App) {
     let requests = Arc::new(tray::Requests::default());
-    let tray = tray::spawn(shared.params.clone(), requests.clone());
+    let tray = tray::spawn(shared.params.clone(), requests.clone(), shared.presets_dir.clone());
     let mut monitor_on = <bool as Atomizable>::get(&shared.params.monitor_on);
 
     let mut autosave = config::Autosave::new(&shared.current_config());
