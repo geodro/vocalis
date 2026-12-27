@@ -620,7 +620,7 @@ impl VocalisView {
         }
     }
 
-    fn knob_row(&self, knob: &'static Knob, cx: &App) -> AnyElement {
+    fn knob_row(&self, knob: &'static Knob, cx: &mut Context<Self>) -> AnyElement {
         let (_, slider) = self
             .sliders
             .iter()
@@ -631,6 +631,15 @@ impl VocalisView {
             .min_w_0()
             .cursor_pointer()
             .debug_selector(|| knob.title.into())
+            // Seen on the way down, before the slider, which would otherwise
+            // move to where the pointer is.
+            .capture_any_mouse_down(cx.listener(move |view, event: &MouseDownEvent, _, cx| {
+                if event.button == MouseButton::Left && event.click_count == 2 {
+                    cx.stop_propagation();
+                    reset_knob(knob, &view.shared.params);
+                    cx.notify();
+                }
+            }))
             .child(Slider::new(slider).accessibility_label(knob.title));
         let control = h_flex()
             .max_w_full()
@@ -770,6 +779,12 @@ fn missing_cable_row(cx: &App) -> AnyElement {
 
 fn knob_value(knob: &Knob, params: &Params) -> f32 {
     <f32 as Atomizable>::get((knob.slot)(params))
+}
+
+/// Puts one setting back to its default.
+fn reset_knob(knob: &Knob, params: &Params) {
+    let default = knob_value(knob, &Params::new(&Default::default()));
+    <f32 as Atomizable>::set((knob.slot)(params), default);
 }
 
 fn value_label(text: String, cx: &App) -> Div {
@@ -1321,6 +1336,31 @@ mod tests {
 
         let copied = window.read_from_clipboard().and_then(|item| item.text());
         assert_eq!(copied.as_deref(), Some("exec vocalis --hidden"));
+    }
+
+    #[gpui_kit::test]
+    fn double_clicking_a_slider_resets_it(cx: &mut TestAppContext) {
+        let (shared, _, window) = open(Config::default(), cx);
+        let mut window = VisualTestContext::from_window(window, cx);
+        window.update(|window, cx| window.render_frame(cx));
+        let slider = window.debug_bounds("Input gain").unwrap();
+        // Well to the right of the middle, where the default of 0 dB sits.
+        let position = point(slider.right() - px(20.), slider.center().y);
+        let click = |window: &mut VisualTestContext, click_count| {
+            window.simulate_event(MouseDownEvent {
+                position,
+                button: MouseButton::Left,
+                click_count,
+                ..Default::default()
+            });
+            window.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+        };
+
+        click(&mut window, 1);
+        assert!(shared.params.snapshot().input_gain_db > 0., "a click no longer moves the slider");
+
+        click(&mut window, 2);
+        assert_eq!(shared.params.snapshot().input_gain_db, 0.);
     }
 
     #[gpui_kit::test]
