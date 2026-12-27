@@ -44,10 +44,15 @@ pub struct Shared {
 }
 
 impl Shared {
-    fn save(&self) {
+    /// The configuration as it stands, knobs included.
+    fn current_config(&self) -> config::Config {
         let mut config = self.config.borrow_mut();
         config.settings = self.params.snapshot();
-        config.save();
+        config.clone()
+    }
+
+    fn save(&self) {
+        self.current_config().save();
     }
 }
 
@@ -119,6 +124,9 @@ fn watch_requests(shared: Rc<Shared>, instance: Instance, cx: &mut App) {
     let tray = tray::spawn(shared.params.clone(), requests.clone());
     let mut monitor_on = <bool as Atomizable>::get(&shared.params.monitor_on);
 
+    let mut autosave = config::Autosave::new(&shared.current_config());
+    let mut ticks = 0u32;
+
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(Duration::from_millis(50)).await;
@@ -132,6 +140,12 @@ fn watch_requests(shared: Rc<Shared>, instance: Instance, cx: &mut App) {
             if wanted != monitor_on {
                 shared.engine.set_monitor(wanted);
                 monitor_on = wanted;
+            }
+            // Once a second: often enough to lose nothing that matters, and a
+            // slider being dragged does not write on every step.
+            ticks = ticks.wrapping_add(1);
+            if ticks % 20 == 0 {
+                autosave.check(&shared.current_config());
             }
             if requests.take_show() || instance.take_show_request() {
                 cx.update(|cx| ui::show(&shared, cx));

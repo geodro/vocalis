@@ -201,7 +201,8 @@ you are talking through.
 Presets live behind the header button; `Broadcast` is the default. The switch at the
 top‑right bypasses the whole chain, so you can A/B against your raw mic instantly.
 
-Settings and the chosen microphone are saved on close and restored next launch.
+Settings and the chosen microphone are saved as you change them and restored next
+launch.
 
 ### Your own presets
 

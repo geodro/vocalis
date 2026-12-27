@@ -1,7 +1,8 @@
 //! Persistence: the current knob positions plus the chosen microphone, and the
 //! handful of built-in presets.
 
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -53,14 +54,69 @@ impl Config {
     }
 
     pub fn save(&self) {
-        let path = config_path();
-        if let Some(dir) = path.parent() {
-            if std::fs::create_dir_all(dir).is_err() {
-                return;
-            }
+        if let Err(e) = write(&config_path(), &self.to_json()) {
+            report(&e);
         }
-        if let Ok(raw) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(path, raw);
+    }
+
+    fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).unwrap_or_default()
+    }
+}
+
+fn report(e: &std::io::Error) {
+    eprintln!("vocalis: cannot save the settings: {e}");
+}
+
+/// Replaces the file in one step, so that a crash halfway cannot leave half of
+/// it. A symlink, say into a dotfiles folder, stays one.
+fn write(path: &Path, contents: &str) -> std::io::Result<()> {
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let unfinished = path.with_extension("json.tmp");
+
+    // On the disk before the rename, or a power cut could leave the file empty.
+    let mut file = std::fs::File::create(&unfinished)?;
+    file.write_all(contents.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+
+    std::fs::rename(unfinished, path)
+}
+
+/// Saves the settings whenever they differ from what was last written.
+pub struct Autosave {
+    written: String,
+    /// The last try did not get through, and has been reported.
+    failing: bool,
+}
+
+impl Autosave {
+    /// `loaded` is what the file holds already.
+    pub fn new(loaded: &Config) -> Self {
+        Self { written: loaded.to_json(), failing: false }
+    }
+
+    pub fn check(&mut self, config: &Config) {
+        let now = config.to_json();
+        if now == self.written {
+            return;
+        }
+
+        // Left unwritten on failure, so that the next check tries again.
+        match write(&config_path(), &now) {
+            Ok(()) => {
+                self.written = now;
+                self.failing = false;
+            }
+            Err(e) => {
+                if !self.failing {
+                    report(&e);
+                }
+                self.failing = true;
+            }
         }
     }
 }
@@ -184,6 +240,22 @@ pub fn active_preset(current: &Settings) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn writing_keeps_a_symlinked_file_a_symlink() {
+        let dir = std::env::temp_dir().join(format!("vocalis-config-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (real, link) = (dir.join("real.json"), dir.join("config.json"));
+        std::fs::write(&real, "old").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        write(&link, "new").unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "new");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn the_noisy_room_preset_suppresses_noise() {
