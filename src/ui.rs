@@ -22,6 +22,7 @@ use crate::desktop_colors::DesktopColors;
 use crate::layout::{knobs, peak_to_fill, Knob, Row, Section, CHAIN, INPUT, MONITOR};
 use crate::font_size::{scaled, Change, FontSize};
 use crate::params::{Atomizable, Params};
+use crate::themes::{Look, Selected, CHOICES};
 use crate::tray::APP_ID;
 use crate::update::{self, State};
 use crate::{autostart, Shared};
@@ -101,11 +102,21 @@ pub fn show(shared: &Rc<Shared>, cx: &mut App) {
 }
 
 fn apply_theme(window: &mut Window, cx: &mut App) {
-    Theme::sync_system_appearance(Some(window), cx);
+    let selected = cx.try_global::<Selected>().copied().unwrap_or(Selected::named(None));
+    let look = &selected.0.look;
+    match look.mode() {
+        Some(mode) => Theme::change(mode, Some(window), cx),
+        None => Theme::sync_system_appearance(Some(window), cx),
+    }
     let desktop = cx.try_global::<DesktopColors>().copied().unwrap_or_default();
     let font_size = cx.try_global::<FontSize>().copied().unwrap_or(FontSize::new(None));
     Theme::update(cx, |theme| {
         theme.font_size = font_size.pixels();
+        // A palette brings all its own colours; the desktop's stay out of it.
+        if let Look::Palette(palette) = look {
+            palette.paint(theme);
+            return;
+        }
         let dark = theme.is_dark();
         let colors = &mut theme.colors;
         let accent = desktop.accent.unwrap_or(rgb(FALLBACK_ACCENT).into());
@@ -114,7 +125,8 @@ fn apply_theme(window: &mut Window, cx: &mut App) {
         colors.slider_thumb = white();
         colors.switch_thumb = white();
 
-        if let Some(kde) = desktop.kde {
+        // The desktop's colour scheme is only part of following the desktop.
+        if let Some(kde) = desktop.kde.filter(|_| *look == Look::System) {
             colors.background = kde.window;
             // The toolbar continues KWin's title bar, so it fades with it.
             colors.title_bar =
@@ -187,6 +199,7 @@ struct VocalisView {
 impl VocalisView {
     fn new(shared: Rc<Shared>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.set_global(FontSize::new(shared.config.borrow().font_size));
+        cx.set_global(Selected::named(shared.config.borrow().theme.as_deref()));
         apply_theme(window, cx);
         let mut subscriptions = vec![
             cx.observe_window_appearance(window, |_, window, cx| apply_theme(window, cx)),
@@ -322,6 +335,37 @@ impl VocalisView {
             }))
     }
 
+    fn set_theme(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        cx.set_global(Selected::named(Some(name)));
+        self.shared.config.borrow_mut().theme = Some(name.to_string());
+        apply_theme(window, cx);
+        cx.notify();
+    }
+
+    fn theme_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity().downgrade();
+
+        Button::new("theme")
+            .ghost()
+            .label("Theme")
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, window, cx| {
+                let zoomed = |length| scaled(length).to_pixels(window.rem_size());
+                let current = cx.global::<Selected>().0.name;
+                let menu = menu.min_w(zoomed(px(200.))).max_h(zoomed(px(360.))).scrollable(true);
+
+                CHOICES.iter().fold(menu, |menu, choice| {
+                    let view = view.clone();
+                    let item = PopupMenuItem::new(choice.name)
+                        .checked(choice.name == current)
+                        .on_click(move |_, window, cx| {
+                            let _ = view.update(cx, |view, cx| view.set_theme(choice.name, window, cx));
+                        });
+                    menu.item(item)
+                })
+            })
+    }
+
     fn change_font_size(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
         let size = cx.global::<FontSize>().changed(change);
         cx.set_global(size);
@@ -358,6 +402,11 @@ impl VocalisView {
                 let width = scaled(px(300.)).to_pixels(window.rem_size());
                 preset_menu(menu, width, &shared)
             });
+        let presets = h_flex()
+            .flex_wrap()
+            .gap_2()
+            .child(presets)
+            .child(self.theme_button(cx));
         let processing = h_flex()
             .gap_2()
             .child(self.font_buttons(cx))
@@ -830,6 +879,37 @@ mod tests {
             let bounds = window.update(|window, _| window.find(id).bounds());
             assert!(bounds.left() >= px(0.) && bounds.right() <= width, "{id}: {bounds:?}");
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_theme_picked_from_the_menu_is_applied_and_remembered(cx: &mut TestAppContext) {
+        let (shared, _, window) = open(Config::default(), cx);
+        let mut window = VisualTestContext::from_window(window, cx);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("theme", cx);
+        });
+        window.run_until_parked();
+        // The third entry of the menu: "Dark".
+        window.simulate_keystrokes("down down down enter");
+        window.run_until_parked();
+
+        assert_eq!(shared.config.borrow().theme.as_deref(), Some("Dark"));
+        assert!(window.update(|_, cx| cx.theme().is_dark()));
+    }
+
+    #[gpui_kit::test]
+    fn the_saved_theme_is_restored_and_can_be_left(cx: &mut TestAppContext) {
+        let config = Config { theme: Some("Gruvbox Dark".into()), ..Config::default() };
+        let (_, view, window) = open(config, cx);
+        let background = |cx: &mut TestAppContext| cx.update(|cx| cx.theme().background);
+        assert_eq!(background(cx), rgb(0x282828).into());
+
+        window
+            .update(cx, |_, window, cx| view.update(cx, |view, cx| view.set_theme("Light", window, cx)))
+            .unwrap();
+        assert_ne!(background(cx), rgb(0x282828).into(), "the palette stayed behind");
+        assert!(!cx.update(|cx| cx.theme().is_dark()));
     }
 
     #[gpui_kit::test]
