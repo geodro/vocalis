@@ -223,6 +223,25 @@ example `flatpak override --user --filesystem=~/dotfiles co.dumitres.Vocalis`.
 
 ---
 
+## ⌨️ Command line
+
+A running Vocalis can be controlled from a terminal or a key binding:
+
+```bash
+vocalis --toggle              # processing on or off
+vocalis --toggle-monitor      # 'Hear myself' on or off
+vocalis --preset "Noisy room" # a built-in preset or one of your own
+```
+
+With the Flatpak, write `flatpak run co.dumitres.Vocalis` in place of `vocalis`.
+For example, in a Sway config:
+
+```
+bindsym $mod+m exec flatpak run co.dumitres.Vocalis --toggle
+```
+
+---
+
 ## 🧠 How it works
 
 This describes Linux. Windows and macOS run the same chain over WASAPI and Core Audio

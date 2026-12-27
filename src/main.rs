@@ -5,6 +5,7 @@
 mod appimage;
 mod audio;
 mod autostart;
+mod cli;
 mod config;
 mod denoise;
 mod desktop_colors;
@@ -58,7 +59,15 @@ impl Shared {
 
 fn main() -> ExitCode {
     // Autostart launches us with --hidden so login does not throw a window at you.
-    let start_hidden = std::env::args().any(|arg| arg == "--hidden");
+    let start_hidden = match cli::parse(std::env::args().skip(1)) {
+        Ok(cli::Action::Start { hidden }) => hidden,
+        Ok(cli::Action::Send(command)) => return send(&command),
+        Ok(cli::Action::Help) => {
+            println!("{}", cli::USAGE);
+            return ExitCode::SUCCESS;
+        }
+        Err(e) => return fail(&format!("{e}\n\n{}", cli::USAGE)),
+    };
 
     let instance = match Instance::claim(&config::dir()) {
         Ok(Some(instance)) => instance,
@@ -112,6 +121,24 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Passes a command on to the running copy.
+fn send(command: &cli::Command) -> ExitCode {
+    let dir = config::dir();
+    match Instance::claim(&dir) {
+        // Getting the lock means nobody else holds it.
+        Ok(Some(_)) => return fail("Vocalis is not running"),
+        Ok(None) => {}
+        Err(e) => return fail(&format!("cannot use {}: {e}", dir.display())),
+    }
+    if let Err(e) = command.check(&dir.join("presets")) {
+        return fail(&e);
+    }
+    match instance::send(&dir, &command.to_line()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => fail(&format!("cannot reach the running Vocalis: {e}")),
+    }
+}
+
 fn fail(message: &str) -> ExitCode {
     eprintln!("vocalis: {message}");
     ExitCode::FAILURE
@@ -134,6 +161,12 @@ fn watch_requests(shared: Rc<Shared>, instance: Instance, cx: &mut App) {
             // Also what keeps the icon alive: dropping the handle removes it.
             if let Some(tray) = &tray {
                 tray.sync();
+            }
+
+            for line in instance.take_commands() {
+                if let Some(command) = cli::Command::from_line(&line) {
+                    command.run(&shared.params, &shared.presets_dir);
+                }
             }
 
             let wanted = <bool as Atomizable>::get(&shared.params.monitor_on);
