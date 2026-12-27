@@ -14,6 +14,7 @@ use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, IconName, IndexPath, Sizable as _, Theme, TitleBar, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -589,7 +590,7 @@ impl VocalisView {
             .child(
                 h_flex()
                     .justify_between()
-                    .child(div().font_weight(FontWeight::BOLD).child(section.title))
+                    .child(explained(section.title, section.help, None, cx).font_weight(FontWeight::BOLD))
                     .children(switch),
             )
             .children(description.map(|text| {
@@ -611,7 +612,7 @@ impl VocalisView {
                     .overflow_hidden()
                     .bg(cx.theme().muted)
                     .child(div().h_full().w(relative(fill)).rounded_full().bg(cx.theme().primary));
-                labelled(title, None, bar, cx)
+                labelled(*title, None, bar, cx)
             }
             Row::GainReduction(reduction) => {
                 let text = format!("{:.1} dB", reduction(&self.shared.meters));
@@ -646,7 +647,8 @@ impl VocalisView {
             .gap_2()
             .child(track)
             .child(value_label(knob.format(knob_value(knob, &self.shared.params)), cx));
-        labelled(knob.title, None, control, cx)
+        let hint = Some("Double-click the slider to reset it");
+        labelled(explained(knob.title, knob.help, hint, cx), None, control, cx)
     }
 
     /// Tells the user which microphone to pick elsewhere, or what is still missing.
@@ -675,10 +677,10 @@ impl VocalisView {
                     .primary()
                     .label("Update and restart")
                     .on_click(move |_, _, _| update::install(&shared.update));
-                labelled(&format!("Vocalis {} is available", release.version), None, button, cx)
+                labelled(format!("Vocalis {} is available", release.version), None, button, cx)
             }
             State::Installing(release) => {
-                labelled(&format!("Installing Vocalis {}\u{2026}", release.version), None, div(), cx)
+                labelled(format!("Installing Vocalis {}\u{2026}", release.version), None, div(), cx)
             }
             State::Failed(release, error) => {
                 let shared = self.shared.clone();
@@ -687,7 +689,7 @@ impl VocalisView {
                     .label("Try again")
                     .on_click(move |_, _, _| update::install(&shared.update));
                 let title = format!("Vocalis {} could not be installed", release.version);
-                labelled(&title, Some(&error), button, cx)
+                labelled(title, Some(&error), button, cx)
             }
             State::UpToDate | State::Done => return None,
         };
@@ -797,8 +799,37 @@ fn value_label(text: String, cx: &App) -> Div {
         .child(text)
 }
 
+/// A title that says what it means when pointed at, if it has something to say.
+/// Titles repeat across sections, so the id includes the text of the help.
+fn explained(
+    title: &'static str,
+    help: &'static str,
+    hint: Option<&'static str>,
+    cx: &App,
+) -> Stateful<Div> {
+    let id = SharedString::from(format!("help {title} {help}"));
+
+    h_flex().id(id).gap_1().child(title).when(!help.is_empty(), |title| {
+        // The mark that says there is something to read.
+        let mark = Icon::new(IconName::Info)
+            .size_3p5()
+            .text_color(cx.theme().muted_foreground);
+
+        title.child(mark).tooltip(move |window, cx| {
+            Tooltip::element(move |_, cx| {
+                let muted = cx.theme().muted_foreground;
+                v_flex()
+                    .max_w(rems(18.))
+                    .child(help)
+                    .children(hint.map(|hint| div().text_xs().text_color(muted).child(hint)))
+            })
+            .build(window, cx)
+        })
+    })
+}
+
 fn labelled(
-    title: &str,
+    title: impl IntoElement,
     subtitle: Option<&str>,
     control: impl IntoElement,
     cx: &App,
@@ -811,7 +842,7 @@ fn labelled(
         .py_2()
         .gap_4()
         .justify_between()
-        .child(v_flex().child(title.to_string()).children(subtitle.map(|text| {
+        .child(v_flex().child(title).children(subtitle.map(|text| {
             div().text_xs().text_color(cx.theme().muted_foreground).child(text.to_string())
         })))
         .child(control)
