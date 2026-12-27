@@ -270,10 +270,10 @@ clients.
 - **The tray icon is missing.** Your desktop needs a StatusNotifier host. KDE Plasma
   has one built in; on GNOME install the AppIndicator extension. Vocalis still runs
   fine without one — it just cannot be reopened from the tray.
-- **Autostart didn't stick.** Under Flatpak the switch asks the background portal,
-  which is allowed to say no — if it flips itself back off, the desktop refused it
-  (GNOME lists it under Settings → Apps → Vocalis → Background). Run from source it
-  writes `~/.config/autostart/co.dumitres.Vocalis.desktop`, and any error is on stderr.
+- **Autostart didn't stick.** The switch works on the full desktops, such as GNOME
+  and KDE. Anywhere else, and where a desktop refuses, it stays off and Vocalis
+  shows what to add to your startup file, for Sway:
+  `exec flatpak run co.dumitres.Vocalis --hidden`.
 - **Nothing at all is running.** `pw-cli info 0` has to work first — everything here
   assumes a live PipeWire session.
 

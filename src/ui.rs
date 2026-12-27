@@ -336,10 +336,10 @@ impl VocalisView {
         self.shared.engine.set_capture_target(target);
     }
 
-    fn set_autostart(&mut self, wanted: bool, cx: &mut Context<Self>) {
+    fn set_autostart(&mut self, wanted: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.autostart = wanted;
         cx.notify();
-        cx.spawn(async move |view, cx| {
+        cx.spawn_in(window, async move |view, cx| {
             // Never lie about it: the switch ends up where the system really is.
             let actual = match autostart::set(wanted).await {
                 Ok(actual) => actual,
@@ -348,8 +348,11 @@ impl VocalisView {
                     autostart::is_enabled()
                 }
             };
-            let _ = view.update(cx, |view, cx| {
+            let _ = view.update_in(cx, |view, window, cx| {
                 view.autostart = actual;
+                if let Some(manual) = autostart::manual_setup(actual).filter(|_| wanted) {
+                    open_autostart_dialog(manual, window, cx);
+                }
                 cx.notify();
             });
         })
@@ -693,7 +696,7 @@ impl VocalisView {
             .accessibility_label("Start with the system")
             .cursor_pointer()
             .checked(self.autostart)
-            .on_change(cx.listener(|view, on: &bool, _, cx| view.set_autostart(*on, cx)));
+            .on_change(cx.listener(|view, on: &bool, window, cx| view.set_autostart(*on, window, cx)));
         vec![
             labelled("Microphone", Some("Raw device Vocalis listens to"), picker, cx),
             labelled("Start with the system", Some("Runs hidden in the tray at login"), startup, cx),
@@ -890,6 +893,50 @@ fn user_preset_items(menu: PopupMenu, shared: &Rc<Shared>, view: &WeakEntity<Voc
     }
 
     menu
+}
+
+/// For where the switch alone cannot do it: the line to add by hand.
+fn open_autostart_dialog(manual: autostart::Manual, window: &mut Window, cx: &mut App) {
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let line = manual.line.clone();
+        let copy = Button::new("autostart-copy")
+            .cursor_pointer()
+            .label("Copy line")
+            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(line.clone())));
+        let done = Button::new("autostart-done")
+            .cursor_pointer()
+            .primary()
+            .label("Done")
+            .on_click(|_, window, cx| window.close_dialog(cx));
+
+        // One left edge for everything, and one size for all but the title.
+        dialog
+            .title(div().font_weight(FontWeight::BOLD).child("Add Vocalis to your startup"))
+            .centered()
+            .w(dialog_width(window))
+            .child(
+                v_flex()
+                    .gap_4()
+                    .text_sm()
+                    .child(div().text_color(cx.theme().muted_foreground).child(manual.reason.clone()))
+                    .child(
+                        v_flex()
+                            .gap_2()
+                            .child(format!("Add this line to {}:", manual.place))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_md()
+                                    .bg(cx.theme().background)
+                                    .font_family(cx.theme().mono_font_family.clone())
+                                    .child(manual.line.clone()),
+                            ),
+                    ),
+            )
+            .footer(h_flex().justify_end().gap_2().child(copy).child(done))
+    });
 }
 
 /// Wide enough for its content at any zoom, but never wider than the window.
@@ -1254,6 +1301,26 @@ mod tests {
             .unwrap();
         assert_ne!(background(cx), rgb(0x282828).into(), "the palette stayed behind");
         assert!(!cx.update(|cx| cx.theme().is_dark()));
+    }
+
+    #[gpui_kit::test]
+    fn the_startup_line_can_be_copied_from_its_dialog(cx: &mut TestAppContext) {
+        let (_, _, window) = open(Config::default(), cx);
+        let mut window = VisualTestContext::from_window(window, cx);
+        let manual = autostart::Manual {
+            reason: "Because.".into(),
+            place: "a file",
+            line: "exec vocalis --hidden".into(),
+        };
+        window.update(|window, cx| open_autostart_dialog(manual, window, cx));
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("autostart-copy", cx);
+        });
+
+        let copied = window.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some("exec vocalis --hidden"));
     }
 
     #[gpui_kit::test]
