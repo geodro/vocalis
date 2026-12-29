@@ -5,17 +5,21 @@
 mod appimage;
 mod audio;
 mod autostart;
+mod cli;
 mod config;
 mod denoise;
 mod desktop_colors;
 mod dsp;
+mod font_size;
 mod instance;
 mod layout;
 mod params;
 mod resample;
+mod themes;
 mod tray;
 mod ui;
 mod update;
+mod user_presets;
 
 use std::cell::RefCell;
 use std::process::ExitCode;
@@ -36,19 +40,34 @@ pub struct Shared {
     pub engine: audio::Engine,
     pub config: RefCell<config::Config>,
     pub update: update::Shared,
+    /// Where the user's own presets live.
+    pub presets_dir: std::path::PathBuf,
 }
 
 impl Shared {
-    fn save(&self) {
+    /// The configuration as it stands, knobs included.
+    fn current_config(&self) -> config::Config {
         let mut config = self.config.borrow_mut();
         config.settings = self.params.snapshot();
-        config.save();
+        config.clone()
+    }
+
+    fn save(&self) {
+        self.current_config().save();
     }
 }
 
 fn main() -> ExitCode {
     // Autostart launches us with --hidden so login does not throw a window at you.
-    let start_hidden = std::env::args().any(|arg| arg == "--hidden");
+    let start_hidden = match cli::parse(std::env::args().skip(1)) {
+        Ok(cli::Action::Start { hidden }) => hidden,
+        Ok(cli::Action::Send(command)) => return send(&command),
+        Ok(cli::Action::Help) => {
+            println!("{}", cli::USAGE);
+            return ExitCode::SUCCESS;
+        }
+        Err(e) => return fail(&format!("{e}\n\n{}", cli::USAGE)),
+    };
 
     let instance = match Instance::claim(&config::dir()) {
         Ok(Some(instance)) => instance,
@@ -69,7 +88,14 @@ fn main() -> ExitCode {
         Ok(engine) => engine,
         Err(e) => return fail(&format!("cannot start the audio engine: {e:#}")),
     };
-    let shared = Rc::new(Shared { params, meters, engine, config: RefCell::new(config), update: update::watch() });
+    let shared = Rc::new(Shared {
+        params,
+        meters,
+        engine,
+        config: RefCell::new(config),
+        update: update::watch(),
+        presets_dir: config::dir().join("presets"),
+    });
 
     let app = gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
@@ -95,6 +121,24 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Passes a command on to the running copy.
+fn send(command: &cli::Command) -> ExitCode {
+    let dir = config::dir();
+    match Instance::claim(&dir) {
+        // Getting the lock means nobody else holds it.
+        Ok(Some(_)) => return fail("Vocalis is not running"),
+        Ok(None) => {}
+        Err(e) => return fail(&format!("cannot use {}: {e}", dir.display())),
+    }
+    if let Err(e) = command.check(&dir.join("presets")) {
+        return fail(&e);
+    }
+    match instance::send(&dir, &command.to_line()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => fail(&format!("cannot reach the running Vocalis: {e}")),
+    }
+}
+
 fn fail(message: &str) -> ExitCode {
     eprintln!("vocalis: {message}");
     ExitCode::FAILURE
@@ -107,6 +151,9 @@ fn watch_requests(shared: Rc<Shared>, instance: Instance, cx: &mut App) {
     let tray = tray::spawn(shared.params.clone(), requests.clone());
     let mut monitor_on = <bool as Atomizable>::get(&shared.params.monitor_on);
 
+    let mut autosave = config::Autosave::new(&shared.current_config());
+    let mut ticks = 0u32;
+
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(Duration::from_millis(50)).await;
@@ -116,10 +163,22 @@ fn watch_requests(shared: Rc<Shared>, instance: Instance, cx: &mut App) {
                 tray.sync();
             }
 
+            for line in instance.take_commands() {
+                if let Some(command) = cli::Command::from_line(&line) {
+                    command.run(&shared.params, &shared.presets_dir);
+                }
+            }
+
             let wanted = <bool as Atomizable>::get(&shared.params.monitor_on);
             if wanted != monitor_on {
                 shared.engine.set_monitor(wanted);
                 monitor_on = wanted;
+            }
+            // Once a second: often enough to lose nothing that matters, and a
+            // slider being dragged does not write on every step.
+            ticks = ticks.wrapping_add(1);
+            if ticks % 20 == 0 {
+                autosave.check(&shared.current_config());
             }
             if requests.take_show() || instance.take_show_request() {
                 cx.update(|cx| ui::show(&shared, cx));
