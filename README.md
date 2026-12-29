@@ -201,7 +201,44 @@ you are talking through.
 Presets live behind the header button; `Broadcast` is the default. The switch at the
 top‑right bypasses the whole chain, so you can A/B against your raw mic instantly.
 
-Settings and the chosen microphone are saved on close and restored next launch.
+Settings and the chosen microphone are saved as you change them and restored next
+launch.
+
+### Your own presets
+
+*Save current settings* in the preset menu writes one JSON file per preset, named
+after it, to the `presets` folder, and *Manage your presets* deletes them:
+
+| Install | Folder |
+|---|---|
+| Flatpak | `~/.var/app/co.dumitres.Vocalis/config/vocalis/presets/` |
+| AppImage, from source | `~/.config/vocalis/presets/` |
+| Windows | `%APPDATA%\vocalis\presets\` |
+| macOS | `~/Library/Application Support/vocalis/presets/` |
+
+Copy the files to back them up; files put there show up in the menu. Gains and
+monitoring belong to your setup, so they are not part of a preset. Under Flatpak
+a symlink pointing outside the app's folder needs access to its target, for
+example `flatpak override --user --filesystem=~/dotfiles co.dumitres.Vocalis`.
+
+---
+
+## ⌨️ Command line
+
+A running Vocalis can be controlled from a terminal or a key binding:
+
+```bash
+vocalis --toggle              # processing on or off
+vocalis --toggle-monitor      # 'Hear myself' on or off
+vocalis --preset "Noisy room" # a built-in preset or one of your own
+```
+
+With the Flatpak, write `flatpak run co.dumitres.Vocalis` in place of `vocalis`.
+For example, in a Sway config:
+
+```
+bindsym $mod+m exec flatpak run co.dumitres.Vocalis --toggle
+```
 
 ---
 
@@ -253,10 +290,10 @@ clients.
 - **The tray icon is missing.** Your desktop needs a StatusNotifier host. KDE Plasma
   has one built in; on GNOME install the AppIndicator extension. Vocalis still runs
   fine without one — it just cannot be reopened from the tray.
-- **Autostart didn't stick.** Under Flatpak the switch asks the background portal,
-  which is allowed to say no — if it flips itself back off, the desktop refused it
-  (GNOME lists it under Settings → Apps → Vocalis → Background). Run from source it
-  writes `~/.config/autostart/co.dumitres.Vocalis.desktop`, and any error is on stderr.
+- **Autostart didn't stick.** The switch works on the full desktops, such as GNOME
+  and KDE. Anywhere else, and where a desktop refuses, it stays off and Vocalis
+  shows what to add to your startup file, for Sway:
+  `exec flatpak run co.dumitres.Vocalis --hidden`.
 - **Nothing at all is running.** `pw-cli info 0` has to work first — everything here
   assumes a live PipeWire session.
 
