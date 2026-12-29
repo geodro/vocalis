@@ -1,13 +1,20 @@
 //! Windows notification area and macOS menu bar.
 
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
-use super::Requests;
+use super::{preset_entries, Requests, RELOAD_EVERY};
+use crate::cli::Command;
 use crate::params::{Atomizable, Params};
+use crate::user_presets::{self, UserPreset};
+
+/// Marks the menu ids that stand for a preset.
+const PRESET_ID: &str = "preset:";
 
 /// Raw RGBA, so no image decoder is needed for one picture. The macOS one is a
 /// black template the system recolours; the Windows tray does no such thing.
@@ -23,6 +30,11 @@ pub struct Handle {
     params: Arc<Params>,
     processing: CheckMenuItem,
     monitor: CheckMenuItem,
+    presets_dir: PathBuf,
+    presets: RefCell<Vec<UserPreset>>,
+    preset_menu: Submenu,
+    preset_items: RefCell<Vec<(String, CheckMenuItem)>>,
+    syncs: Cell<u32>,
 }
 
 impl Handle {
@@ -36,12 +48,45 @@ impl Handle {
         if self.monitor.is_checked() != monitor_on {
             self.monitor.set_checked(monitor_on);
         }
+        self.sync_presets();
+    }
+
+    fn sync_presets(&self) {
+        self.syncs.set(self.syncs.get().wrapping_add(1));
+        if self.syncs.get() % RELOAD_EVERY == 0 {
+            self.presets.replace(user_presets::all(&self.presets_dir));
+        }
+
+        let wanted = preset_entries(&self.presets.borrow(), &self.params);
+        let mut items = self.preset_items.borrow_mut();
+
+        if !items.iter().map(|(name, _)| name).eq(wanted.iter().map(|(name, _)| name)) {
+            while self.preset_menu.remove_at(0).is_some() {}
+            items.clear();
+
+            for (name, checked) in &wanted {
+                let id = format!("{PRESET_ID}{name}");
+                // A single ampersand would mark an access key.
+                let label = name.replace('&', "&&");
+                let item = CheckMenuItem::with_id(id, label, true, *checked, None);
+                if let Err(e) = self.preset_menu.append(&item) {
+                    eprintln!("vocalis: cannot list the preset {name}: {e}");
+                }
+                items.push((name.clone(), item));
+            }
+        }
+
+        for ((_, item), (_, checked)) in items.iter().zip(&wanted) {
+            if item.is_checked() != *checked {
+                item.set_checked(*checked);
+            }
+        }
     }
 }
 
 /// Must run on the main thread once the event loop is up.
-pub fn spawn(params: Arc<Params>, requests: Arc<Requests>) -> Option<Handle> {
-    match build(params, requests) {
+pub fn spawn(params: Arc<Params>, requests: Arc<Requests>, presets_dir: PathBuf) -> Option<Handle> {
+    match build(params, requests, presets_dir) {
         Ok(handle) => Some(handle),
         Err(e) => {
             eprintln!("vocalis: no system tray available: {e:#}");
@@ -50,16 +95,19 @@ pub fn spawn(params: Arc<Params>, requests: Arc<Requests>) -> Option<Handle> {
     }
 }
 
-fn build(params: Arc<Params>, requests: Arc<Requests>) -> anyhow::Result<Handle> {
+fn build(params: Arc<Params>, requests: Arc<Requests>, presets_dir: PathBuf) -> anyhow::Result<Handle> {
     let show = MenuItem::new("Show Vocalis", true, None);
     let processing = CheckMenuItem::new("Processing", true, <bool as Atomizable>::get(&params.enabled), None);
     let monitor = CheckMenuItem::new("Hear myself", true, <bool as Atomizable>::get(&params.monitor_on), None);
+    // Filled in by the first `sync`.
+    let preset_menu = Submenu::new("Presets", true);
     let quit = MenuItem::new("Quit", true, None);
     let menu = Menu::with_items(&[
         &show,
         &PredefinedMenuItem::separator(),
         &processing,
         &monitor,
+        &preset_menu,
         &PredefinedMenuItem::separator(),
         &quit,
     ])?;
@@ -80,7 +128,12 @@ fn build(params: Arc<Params>, requests: Arc<Requests>) -> anyhow::Result<Handle>
     let toggles = [&processing, &monitor].map(|item| item.id().clone());
     MenuEvent::set_event_handler(Some(Arc::new({
         let (params, requests) = (params.clone(), requests.clone());
+        let presets_dir = presets_dir.clone();
         move |event: MenuEvent| {
+            if let Some(name) = event.id.0.strip_prefix(PRESET_ID) {
+                Command::Preset(name.into()).run(&params, &presets_dir);
+                return;
+            }
             let toggle = |slot| <bool as Atomizable>::set(slot, !<bool as Atomizable>::get(slot));
             match &event.id {
                 id if *id == ids[0] => requests.show.store(true, Ordering::Relaxed),
@@ -94,7 +147,18 @@ fn build(params: Arc<Params>, requests: Arc<Requests>) -> anyhow::Result<Handle>
     #[cfg(target_os = "windows")]
     open_on_left_click(requests);
 
-    Ok(Handle { _icon: icon, params, processing, monitor })
+    let presets = user_presets::all(&presets_dir);
+    Ok(Handle {
+        _icon: icon,
+        params,
+        processing,
+        monitor,
+        presets_dir,
+        presets: RefCell::new(presets),
+        preset_menu,
+        preset_items: RefCell::default(),
+        syncs: Cell::new(0),
+    })
 }
 
 #[cfg(target_os = "windows")]

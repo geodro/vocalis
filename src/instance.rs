@@ -10,6 +10,11 @@ pub struct Instance {
     /// Holding the file open is what holds the lock.
     _lock: File,
     show_request: PathBuf,
+    commands: PathBuf,
+}
+
+fn commands_path(dir: &Path) -> PathBuf {
+    dir.join("commands")
 }
 
 fn show_request_path(dir: &Path) -> PathBuf {
@@ -26,16 +31,38 @@ impl Instance {
             Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
             Err(std::fs::TryLockError::Error(e)) => return Err(e),
         }
-        let instance = Self { _lock: lock, show_request: show_request_path(dir) };
-        // Left over from a copy that died before answering it.
+        let instance = Self { _lock: lock, show_request: show_request_path(dir), commands: commands_path(dir) };
+        // Left over from a copy that died before answering them.
         instance.take_show_request();
+        instance.take_commands();
         Ok(Some(instance))
+    }
+
+    /// The lines sent since the last call, oldest first.
+    pub fn take_commands(&self) -> Vec<String> {
+        // Moved aside first, so that a line arriving meanwhile is not deleted.
+        let taken = self.commands.with_extension("taken");
+        if std::fs::rename(&self.commands, &taken).is_err() {
+            return Vec::new();
+        }
+        let lines = std::fs::read_to_string(&taken).unwrap_or_default();
+        let _ = std::fs::remove_file(taken);
+        lines.lines().map(String::from).collect()
     }
 
     /// True once for every time another launch asked for the window.
     pub fn take_show_request(&self) -> bool {
         std::fs::remove_file(&self.show_request).is_ok()
     }
+}
+
+/// Leaves a line for the copy that is already running.
+pub fn send(dir: &Path, line: &str) -> io::Result<()> {
+    use std::io::Write;
+
+    let mut file = OpenOptions::new().create(true).append(true).open(commands_path(dir))?;
+    // In one write, so that the reader never sees half a line.
+    file.write_all(format!("{line}\n").as_bytes())
 }
 
 /// Asks the copy that is already running to bring up its window.
