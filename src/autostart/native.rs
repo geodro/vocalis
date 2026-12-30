@@ -24,3 +24,8 @@ pub async fn set(enabled: bool) -> Result<bool> {
     if enabled { entry.enable()? } else { entry.disable()? }
     Ok(entry.is_enabled()?)
 }
+
+/// Windows and macOS always honour their own entry.
+pub fn manual_setup(_granted: bool) -> Option<super::Manual> {
+    None
+}
