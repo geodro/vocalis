@@ -175,6 +175,10 @@ impl SelectItem for Microphone {
     fn value(&self) -> &Self::Value {
         &self.name
     }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div().w_full().cursor_pointer().child(self.label.clone())
+    }
 }
 
 fn microphones(devices: &[DeviceInfo]) -> Vec<Microphone> {
@@ -328,6 +332,7 @@ impl VocalisView {
         Switch::new(id)
             .with_size(cx.global::<FontSize>().switch_size())
             .accessibility_label(id)
+            .cursor_pointer()
             .checked(<bool as Atomizable>::get(slot(&self.shared.params)))
             .on_change(cx.listener(move |view, on: &bool, _, cx| {
                 <bool as Atomizable>::set(slot(&view.shared.params), *on);
@@ -346,6 +351,7 @@ impl VocalisView {
         let view = cx.entity().downgrade();
 
         Button::new("theme")
+            .cursor_pointer()
             .ghost()
             .label("Theme")
             .dropdown_caret(true)
@@ -356,7 +362,9 @@ impl VocalisView {
 
                 CHOICES.iter().fold(menu, |menu, choice| {
                     let view = view.clone();
-                    let item = PopupMenuItem::new(choice.name)
+                    let item = PopupMenuItem::element(|_, _| {
+                        div().w_full().cursor_pointer().child(choice.name)
+                    })
                         .checked(choice.name == current)
                         .on_click(move |_, window, cx| {
                             let _ = view.update(cx, |view, cx| view.set_theme(choice.name, window, cx));
@@ -377,6 +385,7 @@ impl VocalisView {
     fn font_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let button = |id: &'static str, label: &'static str, tooltip: &'static str, change| {
             Button::new(id)
+                .cursor_pointer()
                 .ghost()
                 .label(label)
                 .tooltip(tooltip)
@@ -395,6 +404,7 @@ impl VocalisView {
         let current = active_preset(&self.shared.params.snapshot()).unwrap_or("Custom");
         let shared = self.shared.clone();
         let presets = Button::new("presets")
+            .cursor_pointer()
             .label(current)
             .dropdown_caret(true)
             .tooltip("Presets")
@@ -516,6 +526,7 @@ impl VocalisView {
         let track = div()
             .w(scaled(CONTROL_WIDTH))
             .min_w_0()
+            .cursor_pointer()
             .debug_selector(|| knob.title.into())
             .child(Slider::new(slider).accessibility_label(knob.title));
         let control = h_flex()
@@ -548,6 +559,7 @@ impl VocalisView {
             State::Available(release) => {
                 let shared = self.shared.clone();
                 let button = Button::new("update")
+                    .cursor_pointer()
                     .primary()
                     .label("Update and restart")
                     .on_click(move |_, _, _| update::install(&shared.update));
@@ -559,6 +571,7 @@ impl VocalisView {
             State::Failed(release, error) => {
                 let shared = self.shared.clone();
                 let button = Button::new("update")
+                    .cursor_pointer()
                     .label("Try again")
                     .on_click(move |_, _, _| update::install(&shared.update));
                 let title = format!("Vocalis {} could not be installed", release.version);
@@ -570,7 +583,7 @@ impl VocalisView {
     }
 
     fn input_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let picker = div().w(scaled(px(300.))).max_w_full().child(
+        let picker = div().w(scaled(px(300.))).max_w_full().cursor_pointer().child(
             Select::new(&self.microphone)
                 .accessibility_label("Microphone")
                 .placeholder("Not connected"),
@@ -578,6 +591,7 @@ impl VocalisView {
         let startup = Switch::new("autostart")
             .with_size(cx.global::<FontSize>().switch_size())
             .accessibility_label("Start with the system")
+            .cursor_pointer()
             .checked(self.autostart)
             .on_change(cx.listener(|view, on: &bool, _, cx| view.set_autostart(*on, cx)));
         vec![
@@ -640,6 +654,7 @@ impl Render for VocalisView {
 fn missing_cable_row(cx: &App) -> AnyElement {
     use crate::audio::CABLE;
     let button = Button::new("get-cable")
+        .cursor_pointer()
         .label(format!("Get {}", CABLE.product))
         .on_click(|_, _, cx| cx.open_url(CABLE.url));
     labelled(
@@ -694,6 +709,8 @@ fn preset_menu(menu: PopupMenu, width: Pixels, shared: &Rc<Shared>) -> PopupMenu
         let item = PopupMenuItem::element(move |_, cx| {
             let muted = cx.theme().muted_foreground;
             v_flex()
+                .w_full()
+                .cursor_pointer()
                 .py_1()
                 .child(h_flex().gap_2().child(name).when(name == DEFAULT_PRESET, |row| {
                     row.child(div().text_xs().text_color(muted).child("Default"))
