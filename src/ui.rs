@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
@@ -27,6 +28,11 @@ use crate::{autostart, Shared};
 /// For desktops that do not report an accent colour.
 const FALLBACK_ACCENT: u32 = 0x2ea043;
 const CONTROL_WIDTH: Pixels = px(240.);
+/// The scrollbar thumb while pointed at or dragged; at rest it keeps the
+/// library's 6px.
+const SCROLLBAR_WIDE: Pixels = px(12.);
+/// How long the thumb takes to widen or narrow; the library's own is 300ms.
+const SCROLLBAR_EXPAND: Duration = Duration::from_millis(100);
 
 /// A single row framed like the sections below it.
 fn group(row: AnyElement, cx: &App) -> AnyElement {
@@ -37,6 +43,20 @@ fn group(row: AnyElement, cx: &App) -> AnyElement {
         .bg(cx.theme().group_box)
         .child(row)
         .into_any_element()
+}
+
+/// Always visible, so there is something to aim at before scrolling.
+fn scrollbar(handle: &ScrollHandle) -> Scrollbar {
+    Scrollbar::vertical(handle)
+        .mode(ScrollbarMode::Always)
+        .viewport_from_layout()
+        // No inset: a pointer pushed against the window edge must hit the thumb.
+        .styles(|styles| {
+            styles
+                .thumb(|thumb| thumb.inset(px(0.)))
+                .thumb_hover(|thumb| thumb.width(SCROLLBAR_WIDE).inset(px(0.)))
+                .thumb_active(|thumb| thumb.width(SCROLLBAR_WIDE).inset(px(0.)))
+        })
 }
 
 /// The room on the primary display, without panels and taskbars.
@@ -115,6 +135,12 @@ fn apply_theme(window: &mut Window, cx: &mut App) {
             colors.switch = rgb(0x5e5e62).into();
         }
     });
+
+    // Only the Base layer holds the scrollbar's timing, and `Theme::update`
+    // rebuilds it, so this has to come after.
+    let base = gpui_kit::base::Theme::global_mut(cx);
+    let motion = base.scrollbar.motion().with_expand(SCROLLBAR_EXPAND);
+    base.scrollbar = base.scrollbar.clone().with_motion(motion);
 }
 
 /// An entry of the microphone picker; no name means "whatever the system uses".
@@ -476,13 +502,21 @@ impl Render for VocalisView {
             .text_color(cx.theme().foreground)
             .child(self.header(window, cx))
             .child(
+                // The scrollbar lies over the scroll area, not inside it, or it
+                // would scroll away with the content.
                 div()
-                    .id("sections")
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .child(v_flex().w_full().max_w(px(640.)).mx_auto().p_6().gap_6().children(sections)),
+                    .child(
+                        div()
+                            .id("sections")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .child(v_flex().w_full().max_w(px(640.)).mx_auto().p_6().gap_6().children(sections)),
+                    )
+                    .child(div().absolute().inset_0().child(scrollbar(&self.scroll))),
             )
     }
 }
