@@ -21,6 +21,7 @@ use gpui_kit::*;
 use crate::audio::DeviceInfo;
 use crate::config::{active_preset, matches_preset, preset_over, presets, Preset, DEFAULT_PRESET};
 use crate::desktop_colors::DesktopColors;
+use crate::drag_scroll::{self, DragScroll};
 use crate::layout::{knobs, peak_to_fill, Knob, Row, Section, CHAIN, INPUT, MONITOR};
 use crate::font_size::{scaled, Change, FontSize};
 use crate::params::{Atomizable, Params};
@@ -210,6 +211,7 @@ struct VocalisView {
     since_reload: u32,
     autostart: bool,
     scroll: ScrollHandle,
+    drag_scroll: DragScroll,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -297,6 +299,7 @@ impl VocalisView {
             since_reload: 0,
             autostart: autostart::is_enabled(),
             scroll: ScrollHandle::new(),
+            drag_scroll: DragScroll::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -567,7 +570,9 @@ impl VocalisView {
         extra_rows: Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let switch = section.switch.map(|slot| self.param_switch(section.title, slot, cx));
+        let switch = section
+            .switch
+            .map(|slot| drag_scroll::control(self.param_switch(section.title, slot, cx)));
         let mut rows = extra_rows;
         rows.extend(section.rows.iter().map(|r| self.row(r, cx)));
 
@@ -729,6 +734,8 @@ impl Render for VocalisView {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            // First, so that it has the last word on a press.
+            .child(self.drag_scroll.layer(&self.scroll))
             .child(self.header(window, cx))
             .child(
                 // The scrollbar lies over the scroll area, not inside it, or it
@@ -796,7 +803,7 @@ fn labelled(
         .child(v_flex().child(title.to_string()).children(subtitle.map(|text| {
             div().text_xs().text_color(cx.theme().muted_foreground).child(text.to_string())
         })))
-        .child(control)
+        .child(drag_scroll::control(control))
         .into_any_element()
 }
 
@@ -1263,6 +1270,91 @@ mod tests {
         picker.update(cx, |_, cx| cx.emit(SelectEvent::Confirm(Some(Some("b".to_string())))));
         cx.run_until_parked();
         assert_eq!(shared.config.borrow().capture_target.as_deref(), Some("b"));
+    }
+
+    /// Presses at `from`, pulls up by 100px and lets go; returns how far the
+    /// page is scrolled afterwards.
+    fn pull_up(
+        window: &mut VisualTestContext,
+        view: &Entity<VocalisView>,
+        button: MouseButton,
+        from: Point<Pixels>,
+    ) -> Pixels {
+        let to = point(from.x, from.y - px(100.));
+        window.simulate_mouse_down(from, button, Modifiers::default());
+        window.simulate_mouse_move(to, button, Modifiers::default());
+        window.simulate_mouse_up(to, button, Modifiers::default());
+        view.read_with(window, |view, _| view.scroll.offset().y)
+    }
+
+    #[gpui_kit::test]
+    fn grabbing_the_page_scrolls_it(cx: &mut TestAppContext) {
+        let (_, view, window) = open(Config::default(), cx);
+        let mut window = VisualTestContext::from_window(window, cx);
+        window.update(|window, cx| window.render_frame(cx));
+        let area = view.read_with(&window, |view, _| view.scroll.bounds());
+        // Left of the centred column, where there is never a control.
+        let margin = point(area.origin.x + px(5.), area.origin.y + px(200.));
+
+        assert_eq!(pull_up(&mut window, &view, MouseButton::Left, margin), px(-100.));
+        assert_eq!(pull_up(&mut window, &view, MouseButton::Right, margin), px(-100.));
+
+        // Moving without a button held must not drag.
+        window.simulate_mouse_move(margin, None, Modifiers::default());
+        assert_eq!(view.read_with(&window, |view, _| view.scroll.offset().y), px(-100.));
+    }
+
+    #[gpui_kit::test]
+    fn clicking_the_wheel_scrolls_towards_the_pointer_until_the_next_click(cx: &mut TestAppContext) {
+        let (shared, view, window) = open(Config::default(), cx);
+        let mut window = VisualTestContext::from_window(window, cx);
+        let switch = window.update(|window, cx| {
+            window.render_frame(cx);
+            window.find("High-pass filter").bounds().center()
+        });
+        let below = point(switch.x, switch.y + px(100.));
+        let offset = |window: &mut VisualTestContext| {
+            std::thread::sleep(Duration::from_millis(20));
+            window.update(|window, cx| window.render_frame(cx));
+            view.read_with(window, |view, _| view.scroll.offset().y)
+        };
+
+        // A click without moving, on top of a control, stays active.
+        window.simulate_mouse_down(switch, MouseButton::Middle, Modifiers::default());
+        window.simulate_mouse_up(switch, MouseButton::Middle, Modifiers::default());
+        assert_eq!(offset(&mut window), px(0.), "scrolled inside the dead zone");
+
+        window.simulate_mouse_move(below, None, Modifiers::default());
+        let first = offset(&mut window);
+        let second = offset(&mut window);
+        assert!(second < first && first < px(0.), "{first:?} then {second:?}");
+
+        // The click that stops it must not reach what is under the pointer.
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("High-pass filter", cx);
+        });
+        assert!(shared.params.snapshot().hpf_on);
+        let stopped = offset(&mut window);
+        assert_eq!(offset(&mut window), stopped);
+    }
+
+    #[gpui_kit::test]
+    fn pressing_a_control_does_not_grab_the_page(cx: &mut TestAppContext) {
+        let (shared, view, window) = open(Config::default(), cx);
+        let mut window = VisualTestContext::from_window(window, cx);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("High-pass filter", cx);
+        });
+        assert!(!shared.params.snapshot().hpf_on, "the switch no longer clicks");
+
+        let switch = window.update(|window, cx| {
+            window.render_frame(cx);
+            window.find("High-pass filter").bounds()
+        });
+
+        assert_eq!(pull_up(&mut window, &view, MouseButton::Left, switch.center()), px(0.));
     }
 
     #[gpui_kit::test]

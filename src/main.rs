@@ -8,6 +8,7 @@ mod autostart;
 mod config;
 mod denoise;
 mod desktop_colors;
+mod drag_scroll;
 mod dsp;
 mod font_size;
 mod instance;
