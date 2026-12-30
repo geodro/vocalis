@@ -14,6 +14,8 @@ pub struct Config {
     pub capture_target: Option<String>,
     /// Text size in pixels; `None` is the default.
     pub font_size: Option<f32>,
+    /// The chosen theme by name; `None` follows the desktop.
+    pub theme: Option<String>,
 }
 
 /// Our own directory: settings, plus the files that keep us a single instance.

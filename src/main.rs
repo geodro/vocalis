@@ -14,6 +14,7 @@ mod instance;
 mod layout;
 mod params;
 mod resample;
+mod themes;
 mod tray;
 mod ui;
 mod update;
