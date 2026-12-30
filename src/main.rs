@@ -9,6 +9,7 @@ mod config;
 mod denoise;
 mod desktop_colors;
 mod dsp;
+mod font_size;
 mod instance;
 mod layout;
 mod params;
