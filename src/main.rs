@@ -18,6 +18,7 @@ mod themes;
 mod tray;
 mod ui;
 mod update;
+mod user_presets;
 
 use std::cell::RefCell;
 use std::process::ExitCode;
@@ -38,6 +39,8 @@ pub struct Shared {
     pub engine: audio::Engine,
     pub config: RefCell<config::Config>,
     pub update: update::Shared,
+    /// Where the user's own presets live.
+    pub presets_dir: std::path::PathBuf,
 }
 
 impl Shared {
@@ -71,7 +74,14 @@ fn main() -> ExitCode {
         Ok(engine) => engine,
         Err(e) => return fail(&format!("cannot start the audio engine: {e:#}")),
     };
-    let shared = Rc::new(Shared { params, meters, engine, config: RefCell::new(config), update: update::watch() });
+    let shared = Rc::new(Shared {
+        params,
+        meters,
+        engine,
+        config: RefCell::new(config),
+        update: update::watch(),
+        presets_dir: config::dir().join("presets"),
+    });
 
     let app = gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
