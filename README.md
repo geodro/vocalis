@@ -61,6 +61,12 @@ while you turn the knobs, then close the window: it keeps working from the tray.
 - 🔒 **Exactly one instance.** Launching it again re‑presents the existing window
   instead of publishing a second virtual microphone.
 - 📦 **Flatpak‑first.** Sandboxed, no host packages, no `sudo`.
+- 💾 **Your own presets.** Save the current settings under a name, and switch
+  presets from the menu or from the tray.
+- ⌨️ **Command line.** Toggle processing or monitoring, or load a preset, from a
+  terminal or a key binding.
+- 👓 **Themes and zoom.** Pick a theme, enlarge the interface, and point at any
+  setting to read what it does.
 
 > **Works great with:** Discord, OBS, Zoom/Meet/Teams, browser calls, recording into
 > Audacity or Reaper — anything that lets you choose an input device.
@@ -120,7 +126,8 @@ or [BlackHole](https://existential.audio/blackhole/) on macOS. Vocalis finds it 
 itself and shows you which microphone to pick in your other apps.
 
 Both, and the AppImage, update themselves: when a new release is out, a row at the
-top of the window offers to install it and restart. The download is checked against
+top of the window offers to install it and restart. The Flatpak bundle does not:
+install the new bundle to update it. The download is checked against
 the SHA‑256 that GitHub publishes for it.
 
 Neither download is signed with a paid certificate yet. Windows SmartScreen asks
@@ -181,27 +188,34 @@ rm -rf ~/.var/app/co.dumitres.Vocalis    # or ~/.config/vocalis when run from so
 
 ## ⚙️ Using it
 
-Pick your real microphone at the top, switch **Hear myself** on, and turn knobs until
-it sounds right. Then select **Vocalis (processed mic)** as the input in whatever app
-you are talking through.
+1. Pick your real microphone under **Input**.
+2. Turn on **Hear myself**, wearing headphones.
+3. Pick a preset in the header, then adjust until it sounds right.
+4. In your other app, choose **Vocalis (processed mic)** as the microphone.
 
-| Section | What to reach for |
+| Section | What it is for |
 |---|---|
-| **Input** | The raw device to listen to, input gain, and the autostart switch. `System default` follows whatever the desktop calls the default microphone. |
-| **Monitor** | *Hear myself* and its level. Playback only — it never changes what other apps receive. |
+| **Input** | Which microphone to use, its gain, and starting at login. `System default` follows your desktop. |
+| **Monitor** | Hearing yourself. It never changes what other apps receive. |
 | **High‑pass filter** | Rumble, desk thumps, air conditioning. 80–120 Hz suits most voices. |
-| **Noise suppression** | Fans, hum, a noisy room. Start at 100 % and lower *Amount* if your voice starts to sound watery. Adds 10–20 ms of delay. |
-| **Noise gate** | *Threshold* just above your room noise; raise *Hold* if word endings get clipped; *Range* is how far a closed gate ducks, not a hard mute. |
-| **Compressor** | Lower *Threshold* / raise *Ratio* for a denser voice; *Knee* softens the onset; *Make‑up* brings the level back. Watch its gain‑reduction readout — 4–8 dB on peaks is a good place to live. |
-| **De‑esser** | *Frequency* around 5–8 kHz, then lower *Threshold* until the readout only moves on "s" sounds. |
-| **Equaliser** | Low shelf for weight, mid for presence or to notch boxiness, high shelf for air. |
-| **Limiter** | Leave it on. `-1 dB` ceiling is a safe default. |
-| **Output** | Final gain, and the output meter that tells you what apps actually get. |
+| **Noise suppression** | Fans, hum, a noisy room. Lower *Amount* if your voice sounds watery. Adds 10–20 ms of delay. |
+| **Noise gate** | Set *Threshold* just above your room noise. Raise *Hold* if word endings get cut. |
+| **Compressor** | Lower *Threshold* or raise *Ratio* for a denser voice, then bring the level back with *Make‑up gain*. 4–8 dB of reduction on loud parts is a good target. |
+| **De‑esser** | Set *Frequency* around 5–8 kHz, then lower *Threshold* until only "s" sounds move the meter. |
+| **Equaliser** | Low for warmth, middle for presence or to remove a boxy sound, high for air. |
+| **Limiter** | Leave it on. A `-1 dB` ceiling is a safe default. |
+| **Output** | Final volume, and the meter of what apps receive. |
 
-Presets live behind the header button; `Broadcast` is the default. The switch at the
-top‑right bypasses the whole chain, so you can A/B against your raw mic instantly.
+Some things that help:
 
-Settings and the chosen microphone are saved on close and restored next launch.
+- Point at a setting's name to read what it does.
+- Double‑click a slider to reset it.
+- The **Processing** switch turns the whole chain off, to compare with your raw
+  microphone. A stage that is off looks faded.
+- The header also has the themes and the zoom buttons. Ctrl with `+`, `-` or `0`
+  zooms in, out or back.
+
+Settings are saved as you change them and restored next launch.
 
 ### Your own presets
 
@@ -219,6 +233,25 @@ Copy the files to back them up; files put there show up in the menu. Gains and
 monitoring belong to your setup, so they are not part of a preset. Under Flatpak
 a symlink pointing outside the app's folder needs access to its target, for
 example `flatpak override --user --filesystem=~/dotfiles co.dumitres.Vocalis`.
+
+---
+
+## ⌨️ Command line
+
+A running Vocalis can be controlled from a terminal or a key binding:
+
+```bash
+vocalis --toggle              # processing on or off
+vocalis --toggle-monitor      # 'Hear myself' on or off
+vocalis --preset "Noisy room" # a built-in preset or one of your own
+```
+
+With the Flatpak, write `flatpak run co.dumitres.Vocalis` in place of `vocalis`.
+For example, in a Sway config:
+
+```
+bindsym $mod+m exec flatpak run co.dumitres.Vocalis --toggle
+```
 
 ---
 
@@ -262,18 +295,19 @@ clients.
 - **Vocalis isn't in my app's microphone list.** It only exists while Vocalis is
   running. Confirm with `pactl list sources short | grep vocalis`. Some apps cache
   their device list — reopen their audio settings, or restart them once.
-- **I can't hear myself.** *Hear myself* has to be on, and the monitor follows your
-  **default output** — if your headphones aren't the default sink, the sound is going
-  somewhere else. Check with `wpctl status`.
+- **I can't hear myself.** *Hear myself* has to be on. The sound goes to your
+  **default output**, so make your headphones the default. Check with `wpctl status`.
 - **It sounds gated off / too quiet.** The gate threshold is above your voice. Lower
   it until the gate's gain‑reduction readout sits at `0.0 dB` while you talk.
+- **The tray menu does not open.** Some bars, such as `swaybar`, show tray icons but
+  not their menus. Use `waybar`, or the command line.
 - **The tray icon is missing.** Your desktop needs a StatusNotifier host. KDE Plasma
   has one built in; on GNOME install the AppIndicator extension. Vocalis still runs
   fine without one — it just cannot be reopened from the tray.
-- **Autostart didn't stick.** Under Flatpak the switch asks the background portal,
-  which is allowed to say no — if it flips itself back off, the desktop refused it
-  (GNOME lists it under Settings → Apps → Vocalis → Background). Run from source it
-  writes `~/.config/autostart/co.dumitres.Vocalis.desktop`, and any error is on stderr.
+- **Autostart didn't stick.** The switch works on the full desktops, such as GNOME
+  and KDE. Anywhere else, and where a desktop refuses, it stays off and Vocalis
+  shows what to add to your startup file, for Sway:
+  `exec flatpak run co.dumitres.Vocalis --hidden`.
 - **Nothing at all is running.** `pw-cli info 0` has to work first — everything here
   assumes a live PipeWire session.
 

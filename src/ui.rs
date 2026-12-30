@@ -6,6 +6,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -14,6 +15,7 @@ use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, IconName, IndexPath, Sizable as _, Theme, TitleBar, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -23,7 +25,7 @@ use crate::config::{active_preset, matches_preset, preset_over, presets, Preset,
 use crate::desktop_colors::DesktopColors;
 use crate::layout::{knobs, peak_to_fill, Knob, Row, Section, CHAIN, INPUT, MONITOR};
 use crate::font_size::{scaled, Change, FontSize};
-use crate::params::{Atomizable, Params};
+use crate::params::{Atomizable, Meters, Params, Settings};
 use crate::themes::{Look, Selected, CHOICES};
 use crate::tray::APP_ID;
 use crate::update::{self, State};
@@ -33,6 +35,13 @@ use crate::{autostart, Shared};
 /// For desktops that do not report an accent colour.
 const FALLBACK_ACCENT: u32 = 0x2ea043;
 const CONTROL_WIDTH: Pixels = px(240.);
+/// How often the window looks for changes: about 60 times a second.
+const REFRESH: Duration = Duration::from_millis(16);
+/// Refreshes between redraws while nothing moves, about ten a second. That is
+/// for what is not compared, such as an update turning up.
+const IDLE_REDRAW: u32 = 6;
+/// Refreshes between looks at the preset folder, about a second.
+const PRESET_RELOAD: u32 = 60;
 /// The scrollbar thumb while pointed at or dragged; at rest it keeps the
 /// library's 6px.
 const SCROLLBAR_WIDE: Pixels = px(12.);
@@ -208,6 +217,9 @@ struct VocalisView {
     saving: bool,
     /// Refreshes since the preset folder was last read.
     since_reload: u32,
+    /// What the last redraw showed of the things that move.
+    drawn: Option<(Settings, [u16; 5])>,
+    refreshes: u32,
     autostart: bool,
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
@@ -276,7 +288,7 @@ impl VocalisView {
 
         cx.spawn_in(window, async move |view, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_millis(50)).await;
+                cx.background_executor().timer(REFRESH).await;
                 // Fails once the window is gone, which is when to stop.
                 if view.update_in(cx, |view, window, cx| view.refresh(window, cx)).is_err() {
                     return;
@@ -295,6 +307,8 @@ impl VocalisView {
             save_problem: None,
             saving: false,
             since_reload: 0,
+            drawn: None,
+            refreshes: 0,
             autostart: autostart::is_enabled(),
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
@@ -322,10 +336,17 @@ impl VocalisView {
 
         // Once a second, to notice files added or edited from outside.
         self.since_reload += 1;
-        if self.since_reload >= 20 {
+        if self.since_reload >= PRESET_RELOAD {
             self.reload_presets();
         }
-        cx.notify();
+
+        // A redraw lays out the whole window, so only do it when it would show.
+        let now = Some((self.shared.params.snapshot(), meter_positions(&self.shared.meters)));
+        self.refreshes = self.refreshes.wrapping_add(1);
+        if now != self.drawn || self.refreshes % IDLE_REDRAW == 0 {
+            self.drawn = now;
+            cx.notify();
+        }
     }
 
     fn pick_microphone(&self, target: Option<String>) {
@@ -336,10 +357,10 @@ impl VocalisView {
         self.shared.engine.set_capture_target(target);
     }
 
-    fn set_autostart(&mut self, wanted: bool, cx: &mut Context<Self>) {
+    fn set_autostart(&mut self, wanted: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.autostart = wanted;
         cx.notify();
-        cx.spawn(async move |view, cx| {
+        cx.spawn_in(window, async move |view, cx| {
             // Never lie about it: the switch ends up where the system really is.
             let actual = match autostart::set(wanted).await {
                 Ok(actual) => actual,
@@ -348,8 +369,11 @@ impl VocalisView {
                     autostart::is_enabled()
                 }
             };
-            let _ = view.update(cx, |view, cx| {
+            let _ = view.update_in(cx, |view, window, cx| {
                 view.autostart = actual;
+                if let Some(manual) = autostart::manual_setup(actual).filter(|_| wanted) {
+                    open_autostart_dialog(manual, window, cx);
+                }
                 cx.notify();
             });
         })
@@ -444,6 +468,7 @@ impl VocalisView {
         Button::new("theme")
             .cursor_pointer()
             .ghost()
+            .icon(Icon::new(Lucide::Palette))
             .label("Theme")
             .dropdown_caret(true)
             .dropdown_menu(move |menu, window, cx| {
@@ -474,11 +499,11 @@ impl VocalisView {
     }
 
     fn font_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let button = |id: &'static str, label: &'static str, tooltip: &'static str, change| {
+        let button = |id: &'static str, icon: Lucide, tooltip: &'static str, change| {
             Button::new(id)
                 .cursor_pointer()
                 .ghost()
-                .label(label)
+                .icon(Icon::new(icon))
                 .tooltip(tooltip)
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.change_font_size(change, window, cx);
@@ -487,8 +512,8 @@ impl VocalisView {
 
         h_flex()
             .mr_3()
-            .child(button("font-smaller", "A\u{2212}", "Smaller text (Ctrl -)", Change::Smaller))
-            .child(button("font-bigger", "A+", "Bigger text (Ctrl +)", Change::Bigger))
+            .child(button("font-smaller", Lucide::ZoomOut, "Zoom out (Ctrl -)", Change::Smaller))
+            .child(button("font-bigger", Lucide::ZoomIn, "Zoom in (Ctrl +)", Change::Bigger))
     }
 
     fn header(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -504,6 +529,7 @@ impl VocalisView {
         let view = cx.entity().downgrade();
         let presets = Button::new("presets")
             .cursor_pointer()
+            .icon(Icon::new(Lucide::SlidersHorizontal))
             .label(current)
             .dropdown_caret(true)
             .tooltip("Presets")
@@ -571,8 +597,19 @@ impl VocalisView {
         let mut rows = extra_rows;
         rows.extend(section.rows.iter().map(|r| self.row(r, cx)));
 
+        let params = &self.shared.params;
+        let idle = section.switch.is_some_and(|slot| {
+            !<bool as Atomizable>::get(slot(params)) || !<bool as Atomizable>::get(&params.enabled)
+        });
+
         let border = cx.theme().border;
+        let title = h_flex()
+            .gap_2()
+            .child(Icon::new(section.icon).size_4().text_color(cx.theme().muted_foreground))
+            .child(explained(section.title, section.help, None, cx).font_weight(FontWeight::BOLD));
         let card = v_flex()
+            // Still usable, so it can be set up before it is switched on.
+            .when(idle, |card| card.opacity(0.5))
             .rounded_xl()
             .border_1()
             .border_color(border)
@@ -586,7 +623,7 @@ impl VocalisView {
             .child(
                 h_flex()
                     .justify_between()
-                    .child(div().font_weight(FontWeight::BOLD).child(section.title))
+                    .child(title)
                     .children(switch),
             )
             .children(description.map(|text| {
@@ -608,7 +645,7 @@ impl VocalisView {
                     .overflow_hidden()
                     .bg(cx.theme().muted)
                     .child(div().h_full().w(relative(fill)).rounded_full().bg(cx.theme().primary));
-                labelled(title, None, bar, cx)
+                labelled(*title, None, bar, cx)
             }
             Row::GainReduction(reduction) => {
                 let text = format!("{:.1} dB", reduction(&self.shared.meters));
@@ -617,7 +654,7 @@ impl VocalisView {
         }
     }
 
-    fn knob_row(&self, knob: &'static Knob, cx: &App) -> AnyElement {
+    fn knob_row(&self, knob: &'static Knob, cx: &mut Context<Self>) -> AnyElement {
         let (_, slider) = self
             .sliders
             .iter()
@@ -628,13 +665,23 @@ impl VocalisView {
             .min_w_0()
             .cursor_pointer()
             .debug_selector(|| knob.title.into())
+            // Seen on the way down, before the slider, which would otherwise
+            // move to where the pointer is.
+            .capture_any_mouse_down(cx.listener(move |view, event: &MouseDownEvent, _, cx| {
+                if event.button == MouseButton::Left && event.click_count == 2 {
+                    cx.stop_propagation();
+                    reset_knob(knob, &view.shared.params);
+                    cx.notify();
+                }
+            }))
             .child(Slider::new(slider).accessibility_label(knob.title));
         let control = h_flex()
             .max_w_full()
             .gap_2()
             .child(track)
             .child(value_label(knob.format(knob_value(knob, &self.shared.params)), cx));
-        labelled(knob.title, None, control, cx)
+        let hint = Some("Double-click the slider to reset it");
+        labelled(explained(knob.title, knob.help, hint, cx), None, control, cx)
     }
 
     /// Tells the user which microphone to pick elsewhere, or what is still missing.
@@ -642,7 +689,7 @@ impl VocalisView {
         let row = match self.shared.engine.published_as() {
             Some(name) => {
                 let name = div().text_color(cx.theme().muted_foreground).child(name);
-                labelled("In your other apps, pick", None, name, cx)
+                labelled("Choose this microphone in your other apps", None, name, cx)
             }
             #[cfg(not(target_os = "linux"))]
             None => missing_cable_row(cx),
@@ -661,12 +708,13 @@ impl VocalisView {
                 let button = Button::new("update")
                     .cursor_pointer()
                     .primary()
+                    .icon(Icon::new(Lucide::Download))
                     .label("Update and restart")
                     .on_click(move |_, _, _| update::install(&shared.update));
-                labelled(&format!("Vocalis {} is available", release.version), None, button, cx)
+                labelled(format!("Vocalis {} is available", release.version), None, button, cx)
             }
             State::Installing(release) => {
-                labelled(&format!("Installing Vocalis {}\u{2026}", release.version), None, div(), cx)
+                labelled(format!("Installing Vocalis {}\u{2026}", release.version), None, div(), cx)
             }
             State::Failed(release, error) => {
                 let shared = self.shared.clone();
@@ -675,7 +723,7 @@ impl VocalisView {
                     .label("Try again")
                     .on_click(move |_, _, _| update::install(&shared.update));
                 let title = format!("Vocalis {} could not be installed", release.version);
-                labelled(&title, Some(&error), button, cx)
+                labelled(title, Some(&error), button, cx)
             }
             State::UpToDate | State::Done => return None,
         };
@@ -690,13 +738,13 @@ impl VocalisView {
         );
         let startup = Switch::new("autostart")
             .with_size(cx.global::<FontSize>().switch_size())
-            .accessibility_label("Start with the system")
+            .accessibility_label("Start at login")
             .cursor_pointer()
             .checked(self.autostart)
-            .on_change(cx.listener(|view, on: &bool, _, cx| view.set_autostart(*on, cx)));
+            .on_change(cx.listener(|view, on: &bool, window, cx| view.set_autostart(*on, window, cx)));
         vec![
-            labelled("Microphone", Some("Raw device Vocalis listens to"), picker, cx),
-            labelled("Start with the system", Some("Runs hidden in the tray at login"), startup, cx),
+            labelled("Microphone", Some("Your real microphone"), picker, cx),
+            labelled("Start at login", Some("Opens hidden in the tray"), startup, cx),
         ]
     }
 }
@@ -711,7 +759,7 @@ impl Render for VocalisView {
             self.section(&INPUT, None, input_rows, cx).into_any_element(),
             self.section(
                 &MONITOR,
-                Some("Hear the processed signal on your speakers or headphones while you tweak"),
+                Some("Listen to your processed voice. Use headphones to avoid echo"),
                 vec![hear_myself],
                 cx,
             )
@@ -769,6 +817,25 @@ fn knob_value(knob: &Knob, params: &Params) -> f32 {
     <f32 as Atomizable>::get((knob.slot)(params))
 }
 
+/// The meters rounded to what can be told apart on screen.
+fn meter_positions(meters: &Meters) -> [u16; 5] {
+    let bar = |peak: f32| (peak_to_fill(peak) * 500.) as u16;
+    let readout = |db: f32| (db.abs() * 10.) as u16;
+    [
+        bar(meters.in_peak()),
+        bar(meters.out_peak()),
+        readout(meters.gate_gr_db()),
+        readout(meters.comp_gr_db()),
+        readout(meters.deess_gr_db()),
+    ]
+}
+
+/// Puts one setting back to its default.
+fn reset_knob(knob: &Knob, params: &Params) {
+    let default = knob_value(knob, &Params::new(&Default::default()));
+    <f32 as Atomizable>::set((knob.slot)(params), default);
+}
+
 fn value_label(text: String, cx: &App) -> Div {
     h_flex()
         // Grows with the text: 72px at the default size.
@@ -779,8 +846,37 @@ fn value_label(text: String, cx: &App) -> Div {
         .child(text)
 }
 
+/// A title that says what it means when pointed at, if it has something to say.
+/// Titles repeat across sections, so the id includes the text of the help.
+fn explained(
+    title: &'static str,
+    help: &'static str,
+    hint: Option<&'static str>,
+    cx: &App,
+) -> Stateful<Div> {
+    let id = SharedString::from(format!("help {title} {help}"));
+
+    h_flex().id(id).gap_1().child(title).when(!help.is_empty(), |title| {
+        // The mark that says there is something to read.
+        let mark = Icon::new(IconName::Info)
+            .size_3p5()
+            .text_color(cx.theme().muted_foreground);
+
+        title.child(mark).tooltip(move |window, cx| {
+            Tooltip::element(move |_, cx| {
+                let muted = cx.theme().muted_foreground;
+                v_flex()
+                    .max_w(rems(18.))
+                    .child(help)
+                    .children(hint.map(|hint| div().text_xs().text_color(muted).child(hint)))
+            })
+            .build(window, cx)
+        })
+    })
+}
+
 fn labelled(
-    title: &str,
+    title: impl IntoElement,
     subtitle: Option<&str>,
     control: impl IntoElement,
     cx: &App,
@@ -793,7 +889,7 @@ fn labelled(
         .py_2()
         .gap_4()
         .justify_between()
-        .child(v_flex().child(title.to_string()).children(subtitle.map(|text| {
+        .child(v_flex().child(title).children(subtitle.map(|text| {
             div().text_xs().text_color(cx.theme().muted_foreground).child(text.to_string())
         })))
         .child(control)
@@ -819,7 +915,7 @@ fn preset_menu(
                     row.child(div().text_xs().text_color(muted).child("Default"))
                 }))
                 .child(div().text_xs().text_color(muted).child(description));
-            menu_row(active, text).py_1()
+            menu_row(active.then_some(Lucide::Check), text).py_1()
         })
         .on_click(move |_, _, _| {
             shared.params.apply(&preset_over(&shared.params.snapshot(), &settings));
@@ -832,13 +928,13 @@ fn preset_menu(
 
 /// A preset menu entry: room for the check mark, then the content. The library's
 /// own mark sits halfway down an entry, level with neither line of a preset.
-fn menu_row(checked: bool, content: impl IntoElement) -> Div {
+fn menu_row(mark_icon: Option<Lucide>, content: impl IntoElement) -> Div {
     let mark = h_flex()
         .w_4()
         // One line of text high, to sit level with the first one.
         .h_6()
         .flex_shrink_0()
-        .when(checked, |mark| mark.child(Icon::new(IconName::Check).size_4()));
+        .children(mark_icon.map(|icon| Icon::new(icon).size_4()));
 
     h_flex()
         .w_full()
@@ -850,9 +946,9 @@ fn menu_row(checked: bool, content: impl IntoElement) -> Div {
 }
 
 /// A menu entry that only shows its name.
-fn entry(label: impl Into<SharedString>, checked: bool) -> PopupMenuItem {
+fn entry(label: impl Into<SharedString>, mark_icon: Option<Lucide>) -> PopupMenuItem {
     let label = label.into();
-    PopupMenuItem::element(move |_, _| menu_row(checked, label.clone()))
+    PopupMenuItem::element(move |_, _| menu_row(mark_icon, label.clone()))
 }
 
 /// The user's own presets, then what can be done with them.
@@ -869,7 +965,7 @@ fn user_preset_items(menu: PopupMenu, shared: &Rc<Shared>, view: &WeakEntity<Voc
     for preset in own {
         let shared = shared.clone();
         let checked = matches_preset(&current, &preset.settings);
-        menu = menu.item(entry(preset.name, checked).on_click(move |_, _, _| {
+        menu = menu.item(entry(preset.name, checked.then_some(Lucide::Check)).on_click(move |_, _, _| {
             shared.params.apply(&preset_over(&shared.params.snapshot(), &preset.settings));
         }));
     }
@@ -878,18 +974,63 @@ fn user_preset_items(menu: PopupMenu, shared: &Rc<Shared>, view: &WeakEntity<Voc
     }
 
     let save = view.clone();
-    menu = menu.item(entry("Save current settings\u{2026}", false).on_click(move |_, window, cx| {
+    menu = menu.item(entry("Save current settings\u{2026}", Some(Lucide::Save)).on_click(move |_, window, cx| {
         let _ = save.update(cx, |view, cx| view.open_save_dialog(window, cx));
     }));
 
     if any {
         let manage = view.clone();
-        menu = menu.item(entry("Manage your presets\u{2026}", false).on_click(move |_, window, cx| {
+        menu = menu.item(entry("Manage your presets\u{2026}", Some(Lucide::Settings2)).on_click(move |_, window, cx| {
             let _ = manage.update(cx, |view, cx| view.open_manage_dialog(window, cx));
         }));
     }
 
     menu
+}
+
+/// For where the switch alone cannot do it: the line to add by hand.
+fn open_autostart_dialog(manual: autostart::Manual, window: &mut Window, cx: &mut App) {
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let line = manual.line.clone();
+        let copy = Button::new("autostart-copy")
+            .cursor_pointer()
+            .icon(Icon::new(Lucide::Copy))
+            .label("Copy line")
+            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(line.clone())));
+        let done = Button::new("autostart-done")
+            .cursor_pointer()
+            .primary()
+            .label("Done")
+            .on_click(|_, window, cx| window.close_dialog(cx));
+
+        // One left edge for everything, and one size for all but the title.
+        dialog
+            .title(div().font_weight(FontWeight::BOLD).child("Add Vocalis to your startup"))
+            .centered()
+            .w(dialog_width(window))
+            .child(
+                v_flex()
+                    .gap_4()
+                    .text_sm()
+                    .child(div().text_color(cx.theme().muted_foreground).child(manual.reason.clone()))
+                    .child(
+                        v_flex()
+                            .gap_2()
+                            .child(format!("Add this line to {}:", manual.place))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_md()
+                                    .bg(cx.theme().background)
+                                    .font_family(cx.theme().mono_font_family.clone())
+                                    .child(manual.line.clone()),
+                            ),
+                    ),
+            )
+            .footer(h_flex().justify_end().gap_2().child(copy).child(done))
+    });
 }
 
 /// Wide enough for its content at any zoom, but never wider than the window.
@@ -916,11 +1057,11 @@ fn save_dialog(
     let (note, note_color) = match &state.save_problem {
         Some(problem) => (problem.clone(), cx.theme().danger),
         None if replaces => (
-            "A preset has this name and will be overwritten".into(),
+            "This replaces the preset with the same name".into(),
             cx.theme().foreground,
         ),
         None => (
-            "Gains and monitoring are not part of a preset".into(),
+            "Input gain, output gain and monitoring are not saved".into(),
             cx.theme().muted_foreground,
         ),
     };
@@ -987,6 +1128,7 @@ fn manage_dialog(
         let delete = Button::new(("preset-remove", index))
             .cursor_pointer()
             .ghost()
+            .icon(Icon::new(Lucide::Trash))
             .label("Delete")
             .on_click(move |_, window, cx| confirm_delete(&name, &owner, window, cx));
         list = list.child(
@@ -1001,6 +1143,7 @@ fn manage_dialog(
     let path = folder.clone();
     let copy = Button::new("preset-copy-path")
         .cursor_pointer()
+        .icon(Icon::new(Lucide::Copy))
         .label("Copy folder path")
         .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(path.clone())));
     let close = Button::new("preset-close")
@@ -1033,7 +1176,7 @@ fn confirm_delete(name: &str, view: &WeakEntity<VocalisView>, window: &mut Windo
             .confirm()
             .centered()
             .title(format!("Delete \u{201c}{name}\u{201d}?"))
-            .description("Its file is removed for good.")
+            .description("This cannot be undone.")
             .ok_text("Delete")
             .ok_variant(ButtonVariant::Danger)
             .on_ok(move |_, _, cx| {
@@ -1064,7 +1207,6 @@ mod tests {
     use super::*;
     use crate::audio::Engine;
     use crate::config::Config;
-    use crate::params::{Meters, Settings};
 
     fn device(name: &str) -> DeviceInfo {
         DeviceInfo { name: name.into(), description: format!("{name} microphone") }
@@ -1254,6 +1396,51 @@ mod tests {
             .unwrap();
         assert_ne!(background(cx), rgb(0x282828).into(), "the palette stayed behind");
         assert!(!cx.update(|cx| cx.theme().is_dark()));
+    }
+
+    #[gpui_kit::test]
+    fn the_startup_line_can_be_copied_from_its_dialog(cx: &mut TestAppContext) {
+        let (_, _, window) = open(Config::default(), cx);
+        let mut window = VisualTestContext::from_window(window, cx);
+        let manual = autostart::Manual {
+            reason: "Because.".into(),
+            place: "a file",
+            line: "exec vocalis --hidden".into(),
+        };
+        window.update(|window, cx| open_autostart_dialog(manual, window, cx));
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("autostart-copy", cx);
+        });
+
+        let copied = window.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some("exec vocalis --hidden"));
+    }
+
+    #[gpui_kit::test]
+    fn double_clicking_a_slider_resets_it(cx: &mut TestAppContext) {
+        let (shared, _, window) = open(Config::default(), cx);
+        let mut window = VisualTestContext::from_window(window, cx);
+        window.update(|window, cx| window.render_frame(cx));
+        let slider = window.debug_bounds("Input gain").unwrap();
+        // Well to the right of the middle, where the default of 0 dB sits.
+        let position = point(slider.right() - px(20.), slider.center().y);
+        let click = |window: &mut VisualTestContext, click_count| {
+            window.simulate_event(MouseDownEvent {
+                position,
+                button: MouseButton::Left,
+                click_count,
+                ..Default::default()
+            });
+            window.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+        };
+
+        click(&mut window, 1);
+        assert!(shared.params.snapshot().input_gain_db > 0., "a click no longer moves the slider");
+
+        click(&mut window, 2);
+        assert_eq!(shared.params.snapshot().input_gain_db, 0.);
     }
 
     #[gpui_kit::test]

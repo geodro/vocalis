@@ -64,6 +64,25 @@ pub fn load(dir: &Path) -> Vec<UserPreset> {
     found
 }
 
+/// The built-in presets followed by the user's own.
+pub fn all(dir: &Path) -> Vec<UserPreset> {
+    let built_in = presets()
+        .into_iter()
+        .map(|preset| UserPreset { name: preset.name.into(), settings: preset.settings });
+    built_in.chain(load(dir)).collect()
+}
+
+/// The preset called `name`, however it is capitalised. Files copied in by
+/// hand can differ in capitals alone, so an exact match wins.
+pub fn find(dir: &Path, name: &str) -> Option<UserPreset> {
+    let mut presets = all(dir);
+    let index = presets
+        .iter()
+        .position(|preset| preset.name == name)
+        .or_else(|| presets.iter().position(|preset| same_name(&preset.name, name)))?;
+    Some(presets.swap_remove(index))
+}
+
 /// A setting the file leaves out keeps its default, and one beyond its slider
 /// is pulled back onto it.
 fn read(path: &Path) -> io::Result<Settings> {
@@ -86,7 +105,7 @@ pub fn name_problem(name: &str) -> Option<&'static str> {
     } else if name.chars().count() > LONGEST_NAME {
         Some("That name is too long")
     } else if name.starts_with('.') || name.contains(|c: char| c.is_control() || r#"/\<>:"|?*"#.contains(c)) {
-        Some("That name has characters a file cannot have")
+        Some(r#"A name cannot start with a dot or contain / \ < > : " | ? *"#)
     } else if presets().iter().any(|preset| preset.name.eq_ignore_ascii_case(name)) {
         Some("A built-in preset already has that name")
     } else {
